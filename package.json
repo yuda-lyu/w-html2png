@@ -1,14 +1,14 @@
 {
   "name": "w-html2png",
-  "version": "1.0.115",
+  "version": "1.0.116",
   "main": "dist/w-html2png.umd.js",
   "dependencies": {
     "lodash": "^4.18.1",
-    "w-playwright": "^1.0.10",
-    "wsemi": "^1.9.104"
+    "w-playwright": "^1.0.11",
+    "wsemi": "^1.9.106"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.35"
+    "w-package-tools": "^1.1.36"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
