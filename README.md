@@ -8,8 +8,24 @@ A package for html to png by chromium.
 [![npm download](https://img.shields.io/npm/dm/w-html2png.svg)](https://npmjs.org/package/w-html2png) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-html2png.svg)](https://www.jsdelivr.com/package/npm/w-html2png)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-html2png/WHtml2png.html).
+## 定位
+以無頭Chromium把HTML字串渲染成png圖片之工具
+
+## 何時用 / 不適用
+- 適用:Node 端把 HTML 字串(可另引用 css、js)渲染成 png(回傳 base64,畫面範圍為指定之寬高),例如卡片、版型、自繪圖表之批次出圖
+- 適用:需常駐瀏覽器重用以連續出圖(`opt.mode: 'alive'`),或需限時(`opt.timeout`)與失敗重試
+- 不適用:瀏覽器端(本套件為 Node 專用)
+- 不適用:Highcharts 設定轉圖請用 w-hc2png;只需啟動或安裝瀏覽器請用 w-playwright
+
+## API 一覽
+<!-- wpt:api:start files=WHtml2png.mjs,ensureBins.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WHtml2png | [width], [height], [scale], html, [opt], [opt.mode], [opt.executablePath], [opt.modeHeadless], [opt.stylesHead], [opt.scriptsHead], [opt.execJsHead], [opt.execJsPost], [opt.funGetUrl], [opt.funPageWait], [opt.rejectOnPageError], [opt.retry], [opt.timeout], [opt.onTrace], [opt.writeError], [opt.fdHtml], [opt.fdErr] | 呼叫Chromium轉Html為png圖 |
+| ensureBins | [opt] | 取得本套件之外部執行檔: 檔案組chrome(免安裝chrome之portable/App/Chrome-bin/, 107檔) |
+
+<!-- wpt:api:end -->
 
 ## Installation
 
@@ -77,6 +93,27 @@ testa()
 - **Page completion**: the page errors check and the screenshot wait for the page to finish, independent of machine load; see [頁面完成之判定](#頁面完成之判定).
 - **alive mode**: call `WHtml2png.close()` before a batch script ends so Node can exit.
 - **Time limit**: give `opt.timeout` (milliseconds per attempt) to bound a stuck render; see [單次出圖之允許時長](#單次出圖之允許時長optimeout). Without it nothing changes.
+
+## 用法
+前置條件:未給 `opt.executablePath` 時,首次出圖取得套件自帶之免安裝 Chrome(下載約 200MB,只支援 Windows),可先呼叫 `WHtml2png.ensureBins()`,見〈外部執行檔〉.
+
+```js
+import fs from 'fs'
+import WHtml2png from 'w-html2png'
+
+async function test() {
+
+    let html = '<div style="padding:10px; display:inline-block; font-size:2rem;">Panel Title</div>'
+    let b64 = await WHtml2png(300, 100, 2, html)
+
+    fs.writeFileSync('./panel.png', b64, { encoding: 'base64' })
+
+}
+test()
+    .catch((err) => {
+        console.log(err)
+    })
+```
 
 ## 瀏覽器之啟動(w-playwright)
 
@@ -201,3 +238,6 @@ catch (err) {
 - repo 主幹移除 `chrome/portable.zip.001`~`008` 與 `chrome/ver.txt`(分割改在 `bin/chrome/`).1.0.53 以前之版本於執行時自主幹之 `chrome/` 下載,新環境首次使用時會得到 HTTP 404 而無法取得 Chrome(已有 Chrome 之安裝不受影響),請升版;1.0.54~1.0.56 釘在舊提交,不受影響.
 - 取不到套件自帶之 Chrome 時,reject 之字串改為 `[錯誤碼] 說明`(如 `[E_OFFLINE_MISSING] ...`).
 - 相依移除 `w-zip`(解壓改由 `fsEnsureBins` 以系統 `tar.exe` 進行).
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-html2png/WHtml2png.html).
