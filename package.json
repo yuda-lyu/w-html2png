@@ -1,6 +1,6 @@
 {
   "name": "w-html2png",
-  "version": "1.0.123",
+  "version": "1.0.124",
   "description": "以無頭Chromium把HTML字串渲染成png圖片之工具",
   "main": "dist/w-html2png.umd.js",
   "dependencies": {

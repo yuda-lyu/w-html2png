@@ -35,15 +35,18 @@ function spawnIdle() {
 //installFake, 以setBrowserTypeForTest安裝假BrowserType之launch, 回傳env(env.restore還原); env.cfg為預設行為, 各瀏覽器建立時複製一份(browser.cfg), 可於執行中改動
 //cfg.launch:'ok'|'hang'(hang時launch卡住直到env.launchGate.resolve())|'throw'(launch以錯誤結束, w-playwright依真啟動之規則轉為E_LAUNCH)
 //cfg.cdp:'ok'|'hang'; cfg.pid:'child'(預設, 真實空轉行程)|數字|null(CDP不回browser行程)
-//cfg.close:'ok'|'hang'; cfg.newPage:'ok'|'hang'; cfg.pageClose:'ok'|'hang'; cfg.pageWait:'ok'|'hang'(hang時頁內等待卡住, 頁面關閉即以錯誤結束)
+//cfg.close:'ok'|'hang'|'reject'|'slow'(立即斷線, close()待gates.close放行才返回); cfg.newPage:'ok'|'hang'; cfg.pageClose:'ok'|'hang'; cfg.pageWait:'ok'|'hang'(hang時頁內等待卡住, 頁面關閉即以錯誤結束)
 //cfg.nav:'ok'|'gate'(setContent/goto待page.gateNav放行才返回, 代表networkidle尚未到達)
 //cfg.load:'ok'(立即發出load)|'silent'(回報已load但不發出事件, 事件由測試於載入期間自行發出)|'gate'(待page.gateLoad放行才發出load)|'reject'(限時內未load)|'gate-reject'(待page.gateLoad放行後才以錯誤結束); 頁面關閉時等待中者以錯誤結束
 //cfg.settle(頁內計時器, 即page.evaluate):'ok'(立即返回)|'gate'(每次待page.gateEval放行, 放行後換新閘門)|'hang'(不返回, 頁面關閉時以錯誤結束)|'reject'(每次以錯誤結束)|'reject1'(第一次以錯誤結束, 代表導覽使執行環境銷毀)
+//cfg.screenshot:'ok'|'reject'(以FAKE_SCREENSHOT_ERROR之訊息結束, 代表Playwright之原錯誤含路徑等外來值)|函數(每次截圖以其回傳值為結果: 函數內拋出任意值即以該值結束, 回傳Promise即待其落定, 供共用語料之任意值與測試閘門經真實呼叫點); 頁面記錄截圖之選項(screenshotOpts)
+//cfg.newContext:'ok'|'hang'|'reject1'(該瀏覽器之第一次newContext以錯誤結束, 其後正常); cfg.contextClose:'ok'|'reject'(context已關閉後close()仍以錯誤結束, 代表playwright關閉context時拋錯)
+//context記錄建立時之選項(opt, 含deviceScaleFactor)與是否已關閉(closed、onClose), 已關閉之context開頁即以錯誤結束(同playwright); 頁面記錄setViewportSize之引數(viewport)
 function installFake(cfg = {}) {
     let restoreSeam = null
     let launchWaiters = []
     let env = {
-        cfg: { launch: 'ok', cdp: 'ok', pid: 'child', close: 'ok', newPage: 'ok', pageClose: 'ok', pageWait: 'ok', load: 'ok', settle: 'ok', ...cfg },
+        cfg: { launch: 'ok', cdp: 'ok', pid: 'child', close: 'ok', newPage: 'ok', pageClose: 'ok', pageWait: 'ok', load: 'ok', settle: 'ok', screenshot: 'ok', ...cfg },
         launches: [],
         launchOpts: [], //替身收到之(合併後)選項, 含launch:'throw'而未建立瀏覽器者
         children: [],
@@ -125,7 +128,8 @@ class FakeBrowser extends EventEmitter {
         this.pendings = [] //卡住中之操作, 瀏覽器斷線時以錯誤結束(同playwright)
         this.gates = { close: makeGate(), newPage: makeGate(), cdp: makeGate() }
         this.onClose = makeGate()
-        this.calls = { close: 0, cdp: 0, newContext: 0, newPage: 0, pageClose: 0, setContent: 0, goto: 0, screenshot: 0 }
+        this.calls = { close: 0, cdp: 0, newContext: 0, contextClose: 0, newPage: 0, pageClose: 0, setContent: 0, goto: 0, screenshot: 0 }
+        this.contexts = []
         this.pages = []
         this.child = null
         this.pid = cfg.pid
@@ -187,16 +191,26 @@ class FakeBrowser extends EventEmitter {
         if (this.cfg.close === 'reject') {
             return Promise.reject(new Error('close failed')) //拋錯但行程仍在(仍連線)
         }
+        if (this.cfg.close === 'slow') {
+            this.disconnect() //連線已斷(發出disconnected), 但close()待gates.close放行才返回: 代表真playwright於斷線後仍等行程結束與刪除暫存設定檔, 負載高時可逾10秒
+            return this.gates.close.pm
+        }
         this.disconnect()
         return Promise.resolve()
     }
 
-    async newContext() {
+    async newContext(opt) {
         this.calls.newContext++
         if (this.cfg.newContext === 'hang') {
             return this.hang()
         }
-        return new FakeContext(this)
+        if (this.cfg.newContext === 'reject1' && !this.newContextFailed) {
+            this.newContextFailed = true
+            throw new Error('fake newContext failed')
+        }
+        let ctx = new FakeContext(this, opt)
+        this.contexts.push(ctx)
+        return ctx
     }
 
     async newBrowserCDPSession() {
@@ -227,8 +241,12 @@ class FakeBrowser extends EventEmitter {
 
 class FakeContext {
 
-    constructor(browser) {
+    constructor(browser, opt) {
         this.b = browser
+        this.opt = opt || {}
+        this.closed = false
+        this.onClose = makeGate() //供測試以事件等待「已被關閉」
+        this.pages = []
     }
 
     async route() {}
@@ -237,10 +255,27 @@ class FakeContext {
         return this.b
     }
 
-    async close() {}
+    //close, 關閉context: 同playwright, 其內之頁面一併關閉(等待中之頁面操作以錯誤結束); closed於呼叫當下即設定
+    async close() {
+        if (this.closed) {
+            return
+        }
+        this.closed = true
+        this.b.calls.contextClose++
+        for (let pg of this.pages) {
+            pg.closeByContext()
+        }
+        this.onClose.resolve()
+        if (this.b.cfg.contextClose === 'reject') {
+            throw new Error('fake context close failed')
+        }
+    }
 
     newPage() {
         this.b.calls.newPage++
+        if (this.closed) {
+            return Promise.reject(new Error('Target page, context or browser has been closed'))
+        }
         if (this.b.cfg.newPage === 'hang') {
             return this.b.gates.newPage.pm.then(() => this.mk())
         }
@@ -251,18 +286,25 @@ class FakeContext {
     }
 
     mk() {
-        let pg = new FakePage(this.b)
+        let pg = new FakePage(this.b, this)
         this.b.pages.push(pg)
+        this.pages.push(pg)
         return pg
     }
 
 }
 
 
+//FAKE_SCREENSHOT_ERROR, cfg.screenshot為'reject'時截圖錯誤之訊息: 代表Playwright原錯誤所帶之外來值(呼叫紀錄、設定檔路徑、網址帳密), 含可辨識之記號供斷言其不外洩
+let FAKE_SCREENSHOT_ERROR = 'page.screenshot: Protocol error (Page.captureScreenshot): FAKE-SECRET-1079 at /home/fake-user/.config/fake-profile http://fu:fake-pw-1079@127.0.0.1:9/x'
+
+
 class FakePage {
 
-    constructor(browser) {
+    constructor(browser, ctx = null) {
         this.b = browser
+        this.ctx = ctx
+        this.viewport = null
         this.closed = false
         this.pendings = []
         this.gateWait = makeGate()
@@ -311,7 +353,9 @@ class FakePage {
         })
     }
 
-    async setViewportSize() {}
+    async setViewportSize(sz) {
+        this.viewport = sz
+    }
 
     async setContent() {
         this.b.calls.setContent++
@@ -413,10 +457,30 @@ class FakePage {
         return Promise.resolve()
     }
 
-    async screenshot() {
+    async screenshot(opt) {
         this.b.calls.screenshot++
         this.record('screenshot')
+        this.screenshotOpts = opt
+        if (typeof this.b.cfg.screenshot === 'function') {
+            return this.b.cfg.screenshot(this)
+        }
+        if (this.b.cfg.screenshot === 'reject') {
+            throw new Error(FAKE_SCREENSHOT_ERROR)
+        }
         return Buffer.from('fake-png')
+    }
+
+    //closeByContext, 所屬context關閉時之頁面關閉(不計入pageClose, 不受cfg.pageClose影響)
+    closeByContext() {
+        if (this.closed) {
+            return
+        }
+        this.closed = true
+        this.emit('close')
+        for (let p of this.pendings) {
+            p.reject(new Error('Target page, context or browser has been closed'))
+        }
+        this.pendings = []
     }
 
     close() {
@@ -488,4 +552,4 @@ function makeTracer() {
 }
 
 
-export { installFake, makeGate, makeTracer }
+export { installFake, makeGate, makeTracer, FAKE_SCREENSHOT_ERROR }

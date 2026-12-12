@@ -6,6 +6,7 @@ import { pathToFileURL } from 'url'
 import WHtml2png from '../src/WHtml2png.mjs'
 import { decodePng, countNonWhite } from './tools/png.mjs'
 import { setBinEnv } from './tools/binEnv.mjs'
+import { settledRun } from './tools/settledRun.mjs'
 
 
 //規則R7: opt.rejectOnPageError=true時, 頁面端未捕捉之例外(同步、語法錯、非同步、未處理之rejection)使該次失敗並reject字串(含頁面錯誤); 預設false維持出圖
@@ -45,25 +46,35 @@ describe('unit-pageError', function() {
     })
 
     it('page errors are retried according to retry', async function() {
-        let n = 0
+        this.timeout(900000) //只防懸置: 前提(各次嘗試皆於等待上限內完成載入)不成立時至多再做兩次
         let fdHtml = path.resolve('./test/_tmp/pageError')
         fs.mkdirSync(fdHtml, { recursive: true })
-        let err = null
-        await WHtml2png(100, 50, 1, html, {
-            retry: 2,
-            rejectOnPageError: true,
-            execJsPost: 'throw new Error("again")',
-            fdHtml,
-            funGetUrl: (fp) => {
-                n++
-                return pathToFileURL(fp).href
-            },
-        }).catch((e) => {
-            err = e
-        })
-        fs.rmSync(fdHtml, { recursive: true, force: true })
-        assert.strict.equal(n, 2)
-        assert.ok(String(err).includes('again'))
+        let v = null
+        try {
+            v = (await settledRun(async (onTrace) => {
+                let n = 0
+                let err = null
+                await WHtml2png(100, 50, 1, html, {
+                    retry: 2,
+                    rejectOnPageError: true,
+                    execJsPost: 'throw new Error("again")',
+                    fdHtml,
+                    onTrace,
+                    funGetUrl: (fp) => {
+                        n++
+                        return pathToFileURL(fp).href
+                    },
+                }).catch((e) => {
+                    err = e
+                })
+                return { n, err }
+            })).v
+        }
+        finally {
+            fs.rmSync(fdHtml, { recursive: true, force: true })
+        }
+        assert.strict.equal(v.n, 2)
+        assert.ok(String(v.err).includes('again'))
     })
 
     for (let c of cases) {

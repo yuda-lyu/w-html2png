@@ -328,6 +328,44 @@ describe('unit-timeoutFake', function() {
             assert.strict.equal(isAlive(b.child), true) //空轉行程由假瀏覽器之close不處理, 證明未被誤殺
         })
 
+        it('single: 連線已斷而browser.close()遲未返回(負載高時等行程結束與刪除暫存設定檔)時, 以斷線判定已關閉, 不判為卡死亦不強制結束(第377項)', async function() {
+            //spec: 規則R17之closeBrowser(browser.close()成功或已斷線視為已關閉); 真chrome於重度負載下實測斷線19ms後close()仍15秒才返回(h2p1079探測)
+            env.cfg.close = 'slow'
+            let tr = makeTracer()
+            let pm = settle(call({ mode: 'single', retry: 1, timeout: 60000, onTrace: tr.onTrace }))
+            await tr.wait('browser-close-start')
+            let b = env.launches[0]
+            await flush()
+            assert.strict.equal(b.calls.close, 1) //前提: 已呼叫close()
+            assert.strict.equal(b.isConnected(), false) //前提: 連線已斷而close()尚未返回(待gates.close放行)
+            await tick(10000) //修前: 須等滿限時關閉(10秒)才判定, 判為未關閉而走強制結束
+            assert.strict.equal((await tr.wait('browser-close')).closed, true) //R17: 已斷線視為已關閉
+            assert.strict.equal(tr.of('browser-kill').length, 0) //不走強制結束
+            assert.strict.equal(isAlive(b.child), true) //證明未被強制結束
+            let r = await pm
+            assert.strict.equal(r.ok, true, r.e) //單次出圖成功
+        })
+
+        for (let close of ['ok', 'reject']) {
+            it(`single: 瀏覽器先已斷線、其後逾時才關閉(close()${close === 'ok' ? '立即返回' : '拋錯'})時, 判定已關閉而不強制結束, 且不殘留斷線監聽`, async function() {
+                //spec: 規則R17第6點(browser.close()成功、或拋錯但已斷線, 皆視為已關閉; 進入時已斷線者不會再有disconnected事件, 由close()之結果判定; 監聽於close()返回時移除)
+                env.cfg.close = close
+                let tr = makeTracer()
+                let pm = settle(call({ mode: 'single', retry: 1, timeout: 2000, funPageWait: mkFn('gate'), onTrace: tr.onTrace }))
+                await tr.wait('step', (e) => e.step === 'funPageWait')
+                let b = env.launches[0]
+                b.disconnect() //瀏覽器先斷線(頁內等待為測試閘門, 不隨斷線結束)
+                let n0 = b.listenerCount('disconnected')
+                await tick(2000)
+                assert.strict.equal((await tr.wait('browser-close')).closed, true) //R17: 已斷線者close()返回或拋錯皆為已關閉
+                assert.strict.equal(tr.of('browser-kill').length, 0) //不走強制結束
+                assert.strict.equal(isAlive(b.child), true) //證明未被強制結束
+                assert.strict.equal(b.listenerCount('disconnected'), n0) //closeBrowser所掛之監聽已移除
+                let r = await pm
+                assert.strict.equal(r.e, 'timeout[2000ms] in funPageWait')
+            })
+        }
+
         it('alive: 未取得pid(CDP無回應)時不殺, 並於訊息寫明', async function() {
             env.cfg.cdp = 'hang'
             env.cfg.newPage = 'hang'

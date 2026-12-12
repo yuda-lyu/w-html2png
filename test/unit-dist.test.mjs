@@ -9,6 +9,7 @@ import { makeFakeBundle, putMirrorParts } from './tools/fakeBundle.mjs'
 import { setBinEnv, getChromeExe } from './tools/binEnv.mjs'
 import { decodePng, countNonWhite, diffCount } from './tools/png.mjs'
 import runChild from './tools/child.mjs'
+import { settledRun } from './tools/settledRun.mjs'
 import WHtml2png from '../src/WHtml2png.mjs'
 
 
@@ -145,18 +146,15 @@ describe('unit-dist', function() {
         //dist之套件根(test/_tmp/dist/ok)無清單, 兩者皆給同一chrome(ensureBins取得之組內chrome.exe); dist取得chrome之接線見上一案
         let fpExe = await getChromeExe()
         let html = '<div style="padding:10px;font-size:20px;">Panel $& Title</div>'
+        this.timeout(1500000) //只防懸置: dist與src各一次, 前提不成立時各至多共做3次
         let Wd = createRequire(import.meta.url)(path.join(fdOk, 'dist', 'w-html2png.umd.js'))
-        let settled = []
-        let a = decodePng(await Wd(300, 80, 2, html, {
+        //前提(settledRun): dist一側只要求已load且請求已清空(no-load、busy屬環境過慢), 頁內等待之結果本身(settled或error、no-timer)為受測性質, 不列入前提; src一側為對照圖, 用預設前提(已load)
+        let { v: a, results: settled } = await settledRun(async (onTrace) => decodePng(await Wd(300, 80, 2, html, {
             executablePath: fpExe,
             retry: 1,
-            onTrace: (e) => {
-                if (e.type === 'page-settled') {
-                    settled.push(e.result)
-                }
-            },
-        }))
-        let b = decodePng(await WHtml2png(300, 80, 2, html, { retry: 1 }))
+            onTrace,
+        })), { pre: (rs) => rs.length > 0 && rs.every((r) => r !== 'no-load' && r !== 'busy') })
+        let { v: b } = await settledRun(async (onTrace) => decodePng(await WHtml2png(300, 80, 2, html, { retry: 1, onTrace })))
         assert.strict.deepEqual(settled, ['settled']) //規則R18: 頁內等待之函數經打包後仍可於頁面內執行(失敗時不報錯而只是不等, 須以結果斷言)
         assert.ok(countNonWhite(a) > 1000)
         let d = diffCount(a, b)

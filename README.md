@@ -22,7 +22,7 @@ A package for html to png by chromium.
 
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
-| WHtml2png | [width], [height], [scale], html, [opt], [opt.mode], [opt.executablePath], [opt.modeHeadless], [opt.stylesHead], [opt.scriptsHead], [opt.execJsHead], [opt.execJsPost], [opt.funGetUrl], [opt.funPageWait], [opt.rejectOnPageError], [opt.retry], [opt.timeout], [opt.onTrace], [opt.writeError], [opt.fdHtml], [opt.fdErr] | 呼叫Chromium轉Html為png圖 |
+| WHtml2png | [width], [height], [scale], html, [opt], [opt.mode], [opt.executablePath], [opt.modeHeadless], [opt.stylesHead], [opt.scriptsHead], [opt.execJsHead], [opt.execJsPost], [opt.funGetUrl], [opt.funPageWait], [opt.rejectOnPageError], [opt.retry], [opt.timeout], [opt.onTrace], [opt.funLog], [opt.logDetail], [opt.writeError], [opt.fdHtml], [opt.fdErr] | 呼叫Chromium轉Html為png圖 |
 | ensureBins | [opt] | 取得本套件之外部執行檔: 檔案組chrome(免安裝chrome之portable/App/Chrome-bin/, 107檔) |
 
 <!-- wpt:api:end -->
@@ -89,9 +89,10 @@ testa()
 - **Page globals**: the page preloads lodash (`_`) and wsemi (`w`) from the installed packages, so no network is needed for them.
 - **Content is inserted verbatim** (including `$&`, `$'`, `$$`). `execJsHead`/`execJsPost` are inline scripts and must not contain a literal `</script>` (write `<\/script>`). URLs in `stylesHead`/`scriptsHead` must not contain double quotes.
 - **Local files**: without `opt.funGetUrl` the page is loaded by `setContent` (about:blank), so `file://` and relative paths in the html are not loaded. Use data URLs or give `opt.funGetUrl`.
-- **Errors**: rejections are always message strings. Set `opt.rejectOnPageError: true` to reject when the page throws (default keeps returning the image).
+- **Errors**: rejections are always message strings. Set `opt.rejectOnPageError: true` to reject when the page throws (default keeps returning the image). A given `opt.executablePath` that is not an existing file rejects with `invalid opt.executablePath: must be an existing file` (the path is not echoed). A failed screenshot rejects with `page.screenshot() failed (<error type>)`, with a system or Node error code appended only when the error carries one (e.g. `(Error ECONNRESET)`); Playwright's original error goes only to `opt.funLog(label, safe, detail)` (credentials masked; without `opt.funLog`, `console.warn` prints only the label and the safe summary, and with `opt.logDetail: true` it prints the label and the masked detail instead).
+- **Size arguments**: `width`, `height` (default 700, 400) are rounded to integers and must be at least 1 (i.e. ≥ 0.5); `scale` (default 3) must be a positive number. Unexpected values (non-numbers, `NaN`, `Infinity`, values that round below 1, `scale` ≤ 0) fall back to the defaults instead of rejecting.
 - **Page completion**: the page errors check and the screenshot wait for the page to finish, independent of machine load; see [頁面完成之判定](#頁面完成之判定).
-- **alive mode**: call `WHtml2png.close()` before a batch script ends so Node can exit.
+- **alive mode**: call `WHtml2png.close()` before a batch script ends so Node can exit. The resident browser keeps one context per `scale` (deviceScaleFactor), at most 8; beyond that the least recently used context is closed (if a call is still using it, it is closed after that call finishes, so in-flight calls are not affected). `opt.onTrace` reports each eviction as a `context-evict` event.
 - **Time limit**: give `opt.timeout` (milliseconds per attempt) to bound a stuck render; see [單次出圖之允許時長](#單次出圖之允許時長optimeout). Without it nothing changes.
 
 ## 用法
@@ -238,6 +239,10 @@ catch (err) {
 - repo 主幹移除 `chrome/portable.zip.001`~`008` 與 `chrome/ver.txt`(分割改在 `bin/chrome/`).1.0.53 以前之版本於執行時自主幹之 `chrome/` 下載,新環境首次使用時會得到 HTTP 404 而無法取得 Chrome(已有 Chrome 之安裝不受影響),請升版;1.0.54~1.0.56 釘在舊提交,不受影響.
 - 取不到套件自帶之 Chrome 時,reject 之字串改為 `[錯誤碼] 說明`(如 `[E_OFFLINE_MISSING] ...`).
 - 相依移除 `w-zip`(解壓改由 `fsEnsureBins` 以系統 `tar.exe` 進行).
+- `width`、`height`、`scale` 之非預期輸入(非數字、`NaN`、`Infinity`、取整後小於 1 之寬高、`scale` ≤ 0)不再 reject,改用預設 700、400、3;移除訊息 `width is not a number`、`width <= 0`、`height is not a number`、`height <= 0`、`scale is not a number`、`scale <= 0`.
+- 給了而非既有檔案之 `opt.executablePath`,reject 之字串由 `invalid opt.executablePath[<路徑>]` 改為固定之 `invalid opt.executablePath: must be an existing file`(不回顯路徑).
+- 截圖失敗之 reject 不再含 Playwright 之原錯誤訊息,改為固定之 `page.screenshot() failed (<錯誤類型>[ <代碼>])`;原錯誤只交給 `opt.funLog`(遮罩後;未給時 `console.warn` 只印標籤與安全摘要).
+- alive 模式之常駐瀏覽器每個 `scale` 一個 context,至多 8 個,逾者關閉最久未用者(使用中者待該次呼叫結束才關).
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-html2png/WHtml2png.html).

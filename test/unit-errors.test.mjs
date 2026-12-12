@@ -7,6 +7,7 @@ import WHtml2png from '../src/WHtml2png.mjs'
 import errToMsg from '../src/errToMsg.mjs'
 import runChild from './tools/child.mjs'
 import { setBinEnv } from './tools/binEnv.mjs'
+import { settledRun } from './tools/settledRun.mjs'
 
 
 //規則R6: reject一律字串且保留原因、去除ANSI、寫錯誤檔失敗不覆蓋原因; 規則R15: 給executablePath時不限平台
@@ -62,16 +63,21 @@ describe('unit-errors', function() {
         if (process.platform !== 'win32') {
             this.skip()
         }
-        let err = null
-        await WHtml2png(100, 50, 1, '<div>x</div>', {
-            retry: 1,
-            rejectOnPageError: true,
-            execJsPost: 'throw new Error("boom-before-wait")',
-            funPageWait: () => {
-                return window.notDefinedFlag.ready
-            },
-        }).catch((e) => {
-            err = e
+        this.timeout(600000) //只防懸置: 前提(於等待上限內完成載入)不成立時至多再做兩次
+        let { v: err } = await settledRun(async (onTrace) => {
+            let e0 = null
+            await WHtml2png(100, 50, 1, '<div>x</div>', {
+                retry: 1,
+                rejectOnPageError: true,
+                execJsPost: 'throw new Error("boom-before-wait")',
+                onTrace,
+                funPageWait: () => {
+                    return window.notDefinedFlag.ready
+                },
+            }).catch((e) => {
+                e0 = e
+            })
+            return e0
         })
         assert.strict.equal(typeof err, 'string')
         assert.ok(err.includes('boom-before-wait') && err.includes('pageerror'), err)

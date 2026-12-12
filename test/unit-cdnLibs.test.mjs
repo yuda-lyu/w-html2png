@@ -7,6 +7,7 @@ import WHtml2png from '../src/WHtml2png.mjs'
 import { resolveLibFile } from '../src/libRoutes.mjs'
 import { decodePng, classifyCenter } from './tools/png.mjs'
 import { setBinEnv, getChromeExe } from './tools/binEnv.mjs'
+import { settledRun } from './tools/settledRun.mjs'
 
 
 //規則R11: 模板之lodash(_)與wsemi(w)由本套件相依之本機檔案供應, 頁內版本等於已安裝版本; w-hc2png之用法(_.isObject、_.set)可用
@@ -54,14 +55,17 @@ describe('unit-cdnLibs', function() {
 
     for (let mode of ['single', 'alive']) {
 
+        //頁尾腳本之繪製只於頁面完成載入後才在保證內(R18), 前提以page-settled事件驗(settledRun)
         it(`${mode}: _ is the installed lodash ${verLodash}`, async function() {
-            let b64 = await WHtml2png(100, 50, 1, '<div></div>', { mode, retry: 1, execJsPost: paint(`typeof _ === "function" && _.VERSION === "${verLodash}"`) })
+            this.timeout(600000) //只防懸置: 前提不成立時至多再做兩次
+            let { v: b64 } = await settledRun((onTrace) => WHtml2png(100, 50, 1, '<div></div>', { mode, retry: 1, onTrace, execJsPost: paint(`typeof _ === "function" && _.VERSION === "${verLodash}"`) }))
             assert.strict.equal(classifyCenter(decodePng(b64)), 'green')
         })
 
         it(`${mode}: w (wsemi) is available and _.isObject/_.set work`, async function() {
+            this.timeout(600000) //只防懸置: 前提不成立時至多再做兩次
             let cond = 'typeof w === "object" && typeof w.isestr === "function" && w.isestr("a") === true && (function () { var o = {}; _.set(o, "a.b", 1); return _.isObject(o) && o.a.b === 1 })()'
-            let b64 = await WHtml2png(100, 50, 1, '<div></div>', { mode, retry: 1, execJsPost: paint(cond) })
+            let { v: b64 } = await settledRun((onTrace) => WHtml2png(100, 50, 1, '<div></div>', { mode, retry: 1, onTrace, execJsPost: paint(cond) }))
             assert.strict.equal(classifyCenter(decodePng(b64)), 'green')
         })
 

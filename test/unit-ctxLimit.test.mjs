@@ -1,0 +1,256 @@
+import './tools/fetchBlock.mjs'
+import fs from 'fs'
+import path from 'path'
+import assert from 'assert'
+import WHtml2png from '../src/WHtml2png.mjs'
+import { installFake, makeTracer } from './tools/fakeChromium.mjs'
+
+
+//規則R20: alive模式之常駐context(依deviceScaleFactor分快取)有上限8, 超過即逐出最久未用者並關閉之; 被逐出者若有進行中之呼叫, 待其結束才關閉(不影響進行中之請求)
+//以假playwright瀏覽器記錄各context之deviceScaleFactor與是否已關閉; 同步一律以opt.onTrace事件或假頁面之操作紀錄, 不以延時偵測
+let fdTest = path.resolve('./test/_tmp/ctxLimit')
+let html = '<div>x</div>'
+let exe = process.execPath //executablePath只需為存在之檔案(w-playwright所呼叫之BrowserType已以setBrowserTypeForTest取代, 不會執行)
+let CTX_MAX = 8 //README與JSDoc所載之上限
+let call = (scale, opt = {}) => WHtml2png(100, 50, scale, html, { mode: 'alive', executablePath: exe, retry: 1, fdHtml: fdTest, fdErr: fdTest, ...opt })
+let settle = (pm) => pm.then((v) => ({ ok: true, v }), (e) => ({ ok: false, e: String(e) }))
+let mkFn = (fake) => {
+    let f = () => false
+    f.fake = fake //假頁面依此決定頁內等待行為: gate待測試放行
+    return f
+}
+//scales, 逐筆相異之deviceScaleFactor(看值即知第幾個)
+let scales = [1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.1, 2.2, 2.3]
+
+
+describe('unit-ctxLimit', function() {
+
+    this.timeout(60000)
+
+    let env = null
+
+    before(function() {
+        fs.rmSync(fdTest, { recursive: true, force: true })
+        fs.mkdirSync(fdTest, { recursive: true })
+    })
+
+    after(function() {
+        fs.rmSync(fdTest, { recursive: true, force: true })
+        try {
+            fs.rmdirSync(path.resolve('./test/_tmp')) //尚有其他測試之暫存時非空, 略過
+        }
+        catch (err) {}
+    })
+
+    beforeEach(function() {
+        env = installFake()
+    })
+
+    afterEach(async function() {
+        await env.releaseAll()
+        await WHtml2png.close()
+        env.restore()
+    })
+
+    let ctxOf = (b, scale) => b.contexts.filter((c) => c.opt.deviceScaleFactor === scale)
+    let openScales = (b) => b.contexts.filter((c) => !c.closed).map((c) => c.opt.deviceScaleFactor)
+
+    it('逐一使用相異之scale: 常駐context數不超過8, 超過時逐出並關閉最久未用者(最近用過者保留)', async function() {
+
+        //1~8: 未達上限, 皆不逐出
+        for (let i = 0; i < CTX_MAX; i++) {
+            let r = await settle(call(scales[i]))
+            assert.strict.equal(r.ok, true, r.e)
+        }
+        let b = env.launches[0]
+        assert.strict.deepStrictEqual(openScales(b), scales.slice(0, CTX_MAX)) //R20: 未達上限不逐出
+        assert.strict.equal(b.calls.contextClose, 0)
+
+        //再用第1個: 成為最近用過者(不新建)
+        let tr0 = makeTracer()
+        let r0 = await settle(call(scales[0], { onTrace: tr0.onTrace }))
+        assert.strict.equal(r0.ok, true, r0.e)
+        assert.strict.equal(b.calls.newContext, CTX_MAX) //同scale重用快取
+        assert.strict.equal(tr0.of('context-evict').length, 0)
+
+        //第9個: 逐出最久未用者為第2個(第1個剛用過), 且關閉之
+        let tr9 = makeTracer()
+        let r9 = await settle(call(scales[8], { onTrace: tr9.onTrace }))
+        assert.strict.equal(r9.ok, true, r9.e)
+        assert.strict.deepStrictEqual(tr9.of('context-evict').map((e) => [e.scale, e.busy]), [[scales[1], false]]) //R20: 逐出最久未用者, 未使用中即關閉
+        assert.strict.equal(ctxOf(b, scales[1])[0].closed, true)
+        assert.strict.equal(ctxOf(b, scales[0])[0].closed, false) //最近用過者保留
+        assert.strict.equal(openScales(b).length, CTX_MAX) //R20: 不超過上限
+
+        //第10、11、12個: 依序逐出第3、4、5個
+        for (let i = 9; i < scales.length; i++) {
+            let tr = makeTracer()
+            let r = await settle(call(scales[i], { onTrace: tr.onTrace }))
+            assert.strict.equal(r.ok, true, r.e)
+            assert.strict.deepStrictEqual(tr.of('context-evict').map((e) => e.scale), [scales[i - 7]])
+            assert.ok(openScales(b).length <= CTX_MAX, `open contexts ${openScales(b).length}`)
+        }
+        assert.strict.deepStrictEqual(openScales(b).sort(), [scales[0], scales[5], scales[6], scales[7], scales[8], scales[9], scales[10], scales[11]].sort())
+
+        //被逐出之scale再用: 新建context(不取用已關閉者), 並逐出當下最久未用者(第6個)
+        let trA = makeTracer()
+        let rA = await settle(call(scales[1], { onTrace: trA.onTrace }))
+        assert.strict.equal(rA.ok, true, rA.e)
+        assert.strict.equal(ctxOf(b, scales[1]).length, 2)
+        assert.strict.equal(ctxOf(b, scales[1])[1].closed, false)
+        assert.strict.deepStrictEqual(trA.of('context-evict').map((e) => e.scale), [scales[5]])
+
+        //全程同一個常駐瀏覽器(逐出不重啟瀏覽器), 且每個已關閉之context皆無開著之頁面
+        assert.strict.equal(env.launches.length, 1)
+        for (let c of b.contexts.filter((v) => v.closed)) {
+            assert.strict.equal(c.pages.every((pg) => pg.closed), true)
+        }
+    })
+
+    it('被逐出之context有進行中之呼叫時不關閉, 待該呼叫結束才關閉, 該呼叫照常出圖', async function() {
+
+        //A: 第1個scale, 卡在頁內等待(funPageWait閘門), 期間其context使用中
+        let trA = makeTracer()
+        let pmA = settle(call(scales[0], { onTrace: trA.onTrace, funPageWait: mkFn('gate') }))
+        await trA.wait('step', (e) => e.step === 'funPageWait')
+        let b = env.launches[0]
+        let ctxA = ctxOf(b, scales[0])[0]
+
+        //其餘8個scale依序出圖: 第9個(總數超過8)時A之context為最久未用者而被逐出, 但使用中而延後關閉
+        let evicts = []
+        for (let i = 1; i <= CTX_MAX; i++) {
+            let tr = makeTracer()
+            let r = await settle(call(scales[i], { onTrace: tr.onTrace }))
+            assert.strict.equal(r.ok, true, r.e)
+            evicts.push(...tr.of('context-evict').map((e) => [e.scale, e.busy]))
+        }
+        assert.strict.deepStrictEqual(evicts, [[scales[0], true]]) //R20: 逐出最久未用者, 標明使用中
+        assert.strict.equal(ctxA.closed, false) //R20: 使用中者不關閉(不影響進行中之請求)
+        assert.strict.equal(openScales(b).length, CTX_MAX + 1) //延後關閉期間暫多1個
+
+        //放行A: 其截圖照常完成, 呼叫結束後其context即關閉
+        let pg = b.pages.find((v) => v.ctx === ctxA)
+        pg.gateWait.resolve()
+        let rA = await pmA
+        assert.strict.equal(rA.ok, true, rA.e) //R20: 進行中之請求不受逐出影響
+        assert.strict.equal(pg.order.includes('screenshot'), true)
+        assert.strict.equal(ctxA.closed, true) //R20: 待其結束才關閉
+        assert.strict.equal(openScales(b).length, CTX_MAX)
+
+        //A之scale再用: 新建context
+        let r2 = await settle(call(scales[0]))
+        assert.strict.equal(r2.ok, true, r2.e)
+        assert.strict.equal(ctxOf(b, scales[0]).length, 2)
+        assert.strict.equal(env.launches.length, 1)
+    })
+
+    it('同一context之多個呼叫並行時, 須全部結束才關閉被逐出者', async function() {
+
+        //A1、A2: 同一scale並行, 皆卡在頁內等待
+        let tr1 = makeTracer()
+        let tr2 = makeTracer()
+        let pm1 = settle(call(scales[0], { onTrace: tr1.onTrace, funPageWait: mkFn('gate') }))
+        let pm2 = settle(call(scales[0], { onTrace: tr2.onTrace, funPageWait: mkFn('gate') }))
+        await tr1.wait('step', (e) => e.step === 'funPageWait')
+        await tr2.wait('step', (e) => e.step === 'funPageWait')
+        let b = env.launches[0]
+        let ctxA = ctxOf(b, scales[0])[0]
+        assert.strict.equal(ctxOf(b, scales[0]).length, 1) //並行之同scale共用同一context
+        for (let i = 1; i <= CTX_MAX; i++) {
+            let r = await settle(call(scales[i]))
+            assert.strict.equal(r.ok, true, r.e)
+        }
+        let [pg1, pg2] = b.pages.filter((v) => v.ctx === ctxA)
+
+        //放行其一(頁面與呼叫之對應不定, 以先結束者為準): 另一個仍進行中, 不關閉
+        pg1.gateWait.resolve()
+        let r1 = await Promise.race([pm1, pm2])
+        assert.strict.equal(r1.ok, true, r1.e)
+        assert.strict.equal(ctxA.closed, false)
+
+        //放行另一個: 全部結束才關閉
+        pg2.gateWait.resolve()
+        let rs = await Promise.all([pm1, pm2])
+        assert.strict.deepStrictEqual(rs.map((r) => r.ok), [true, true], JSON.stringify(rs))
+        assert.strict.equal(ctxA.closed, true)
+    })
+
+    it('被逐出之使用中context, 其呼叫以失敗結束(截圖失敗)時亦於結束後關閉', async function() {
+
+        //A: 第1個scale, 卡在頁內等待; 其餘8個scale出圖使A之context被逐出(使用中而延後關閉)
+        let trA = makeTracer()
+        let pmA = settle(call(scales[0], { onTrace: trA.onTrace, funPageWait: mkFn('gate'), funLog: () => {} }))
+        await trA.wait('step', (e) => e.step === 'funPageWait')
+        let b = env.launches[0]
+        let ctxA = ctxOf(b, scales[0])[0]
+        for (let i = 1; i <= CTX_MAX; i++) {
+            let r = await settle(call(scales[i]))
+            assert.strict.equal(r.ok, true, r.e)
+        }
+        assert.strict.equal(ctxA.closed, false) //前提: 已被逐出而使用中, 尚未關閉
+
+        //A之截圖失敗: A以錯誤結束, 結束後其context即關閉
+        b.cfg.screenshot = 'reject'
+        b.pages.find((v) => v.ctx === ctxA).gateWait.resolve()
+        let rA = await pmA
+        assert.strict.equal(rA.e, 'page.screenshot() failed (Error) in fun(page)\n') //前提: A以失敗結束
+        assert.strict.equal(ctxA.closed, true) //R20: 被逐出者於使用之呼叫全部結束(不論成敗)後關閉
+        assert.strict.equal(openScales(b).length, CTX_MAX)
+    })
+
+    it('被逐出之context關閉失敗時忽略之(不產生未處理之拒絕), 其後之呼叫照常', async function() {
+        env.cfg.contextClose = 'reject'
+        let got = []
+        let onUnhandled = (reason) => {
+            got.push(String(reason && reason.message ? reason.message : reason))
+        }
+        process.on('unhandledRejection', onUnhandled) //mocha不把案內之未處理拒絕判為失敗, 故自行收集
+        try {
+            for (let i = 0; i <= CTX_MAX; i++) {
+                let r = await settle(call(scales[i]))
+                assert.strict.equal(r.ok, true, r.e)
+            }
+            let b = env.launches[0]
+            await ctxOf(b, scales[0])[0].onClose.pm //第9個出圖時逐出第1個並關閉之(其close()隨即以錯誤結束)
+            await new Promise((resolve) => setImmediate(resolve))
+            await new Promise((resolve) => setImmediate(resolve))
+            let r2 = await settle(call(scales[1]))
+            assert.strict.equal(r2.ok, true, r2.e)
+        }
+        finally {
+            process.off('unhandledRejection', onUnhandled)
+        }
+        assert.strict.deepStrictEqual([...new Set(got)], []) //R20: 關閉被逐出者之失敗皆忽略
+    })
+
+    it('context建立失敗: 該呼叫以建立之錯誤結束, 快取不留失敗之項, 下一次呼叫於同一瀏覽器重新建立並成功', async function() {
+        env.cfg.newContext = 'reject1'
+        let r1 = await settle(call(scales[0], { retry: 1 }))
+        assert.strict.equal(r1.ok, false)
+        assert.strict.equal(r1.e.includes('fake newContext failed'), true, r1.e) //回報建立失敗之原因
+        let r2 = await settle(call(scales[0]))
+        assert.strict.equal(r2.ok, true, r2.e) //R20: 建立失敗不留快取, 下次呼叫可重試建立
+        assert.strict.equal(env.launches.length, 1) //前提: 同一常駐瀏覽器(未重試即不自癒)
+        assert.strict.equal(env.launches[0].calls.newContext, 2)
+    })
+
+    it('同一scale連續重用: 皆取用同一context(不新建)', async function() {
+        for (let i = 0; i < 3; i++) {
+            let r = await settle(call(scales[0]))
+            assert.strict.equal(r.ok, true, r.e)
+        }
+        let b = env.launches[0]
+        assert.strict.equal(b.calls.newContext, 1) //R20: 同scale取用快取(取用即移至最近使用, 鍵不變)
+        assert.strict.equal(ctxOf(b, scales[0]).length, 1)
+    })
+
+    it('single模式不受影響: 每次呼叫自建瀏覽器與context, 出圖後即關閉瀏覽器', async function() {
+        for (let i = 0; i < 3; i++) {
+            let r = await settle(call(scales[i], { mode: 'single' }))
+            assert.strict.equal(r.ok, true, r.e)
+        }
+        assert.strict.equal(env.launches.length, 3)
+        assert.strict.deepStrictEqual(env.launches.map((v) => [v.contexts.length, v.contexts[0].opt.deviceScaleFactor, v.isConnected()]), [[1, scales[0], false], [1, scales[1], false], [1, scales[2], false]])
+    })
+
+})

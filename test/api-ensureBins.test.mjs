@@ -615,9 +615,13 @@ describe(`WHtml2png gets chrome through ensureBins (E2, D1)`, function() {
         assert.strict.deepStrictEqual(launched, [])
         assert.strict.deepStrictEqual(netCalls, [])
 
-        //既有之輸入檢核訊息不變
-        let e2 = await catchErr(() => WHtml2png(-1, 40, 1, html))
-        assert.strict.equal(e2, 'width <= 0')
+        //輸入檢核先於取得chrome: 給了而非既有檔案之executablePath以固定訊息reject(不回顯路徑, 規則R22), 不取檔案組、不啟動
+        //(原案以width<=0驗, h2p1079起width等帶預設值之位置參數依K3改用預設而不再reject, 規則R21)
+        let fpNo = path.join(fdt, 'no-such-chrome.exe')
+        let e2 = await catchErr(() => WHtml2png(-1, 40, 1, html, { executablePath: fpNo }))
+        assert.strict.equal(e2, 'invalid opt.executablePath: must be an existing file')
+        assert.strict.equal(e2.includes(fpNo), false)
+        assert.strict.deepStrictEqual(launched, [])
     })
 
     it(`exposes ensureBins as the static property WHtml2png.ensureBins (E2)`, function() {
