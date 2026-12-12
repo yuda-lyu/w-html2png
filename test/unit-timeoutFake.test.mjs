@@ -30,7 +30,6 @@ let mkFn = (fake) => {
     return f
 }
 let isAlive = (child) => child.exitCode === null && child.signalCode === null
-let realSetTimeout = globalThis.setTimeout
 //guardOn, w-playwright之執行期登入守門是否開啟(其README: 未設、''、'0'、'false'為關): 開啟時啟動前置含子行程讀取錯誤次數, 假時鐘推進之逾時必先於替身被呼叫
 let guardOn = !['', '0', 'false'].includes(String(process.env.W_PLAYWRIGHT_LOGON_GUARD ?? ''))
 
@@ -247,7 +246,8 @@ describe('unit-timeoutFake', function() {
             let pm = settle(call({ retry: 1, timeout: 2000, funPageWait: mkFn('hang'), writeError: true, onTrace: tr.onTrace }))
             await tr.wait('step', (e) => e.step === 'funPageWait')
             await tick(2000)
-            await pm
+            let r = await pm
+            assert.strict.equal(r.e, 'timeout[2000ms] in funPageWait') //寫錯誤檔成功者, reject不附「can not write error file」(h2p1105 mutcheck M076補案)
             await flush() //被放棄之exec因頁面關閉而返回並收尾(僅microtask)
             let fns = fs.readdirSync(fdTest).filter((v) => /^err_.*_all\.json$/.test(v))
             assert.strict.equal(fns.length, 1)
@@ -365,6 +365,27 @@ describe('unit-timeoutFake', function() {
                 assert.strict.equal(r.e, 'timeout[2000ms] in funPageWait')
             })
         }
+
+        it('single: 限時關閉逾時(close()卡住)而未能強制結束(pid不明)時, 亦不殘留斷線監聽', async function() {
+            //spec: 規則R17第6點(h2p1105): closeBrowser所掛之disconnected監聽, 於限時關閉逾時(未斷線亦未返回)後亦移除, 不只於close()返回或斷線時
+            env.cfg.close = 'hang'
+            env.cfg.pid = null
+            let tr = makeTracer()
+            let pm = settle(call({ mode: 'single', retry: 1, timeout: 2000, funPageWait: mkFn('gate'), onTrace: tr.onTrace }))
+            await tr.wait('step', (e) => e.step === 'funPageWait')
+            let b = env.launches[0]
+            let n0 = b.listenerCount('disconnected')
+            await tick(2000)
+            await tr.wait('browser-close-start')
+            await flush()
+            await tick(10000)
+            let k = await tr.wait('browser-kill')
+            assert.strict.equal(k.result, 'no-pid') //前提: 限時關閉逾時, 且未能強制結束
+            assert.strict.equal(b.isConnected(), true) //前提: 瀏覽器仍連線(close()仍卡住, 其後不會有disconnected事件移除once監聽)
+            let r = await pm
+            assert.strict.equal(r.e, 'timeout[2000ms] in funPageWait (browser not killed, pid unknown)')
+            assert.strict.equal(b.listenerCount('disconnected'), n0) //R17第6點: 逾時後亦移除所掛之監聽
+        })
 
         it('alive: 未取得pid(CDP無回應)時不殺, 並於訊息寫明', async function() {
             env.cfg.cdp = 'hang'
@@ -662,28 +683,15 @@ describe('unit-timeoutFake', function() {
             let trB = makeTracer()
             let pmA = settle(call({ retry: 1, timeout: 3000, onTrace: trA.onTrace }))
             let pmB = settle(call({ retry: 1, timeout: 3000, onTrace: trB.onTrace }))
-            let mark = 'start'
-            let dbg = realSetTimeout(() => {
-                console.log('DBG', mark, JSON.stringify({ A: trA.events, B: trB.events, calls: env.launches.map((x) => x.calls), launches: env.launches.length }))
-            }, 8000)
             await trA.wait('step', (e) => e.step === 'context.newPage()')
-            mark = 'A-step'
             await trB.wait('step', (e) => e.step === 'context.newPage()')
-            mark = 'B-step'
             let b = env.launches[0]
             await tick(3000)
-            mark = 'ticked3000'
             await trA.wait('timeout')
-            mark = 'A-timeout'
             await trB.wait('timeout')
-            mark = 'B-timeout'
             await Promise.race([trA.wait('browser-close-start'), trB.wait('browser-close-start')]) //共用之限時關閉(由先處置者建立)之計時器已建立
-            mark = 'close-start'
             await tick(10000)
-            mark = 'ticked10000'
             await b.child.exited
-            mark = 'exited'
-            globalThis.clearTimeout(dbg)
             let rA = await pmA
             let rB = await pmB
             assert.strict.equal(rA.e, 'timeout[3000ms] in context.newPage() (browser force-killed)')

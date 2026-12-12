@@ -1,0 +1,22 @@
+# 規則帳本:已知限制與破壞性/行為變更紀錄
+
+本檔自 `rulebook.md` 抽出(2026-12-12 h2p1105,只搬移,節號與標題不變);帳本之說明與各檔索引見 `rulebook.md`。
+
+## 已知限制
+
+- 未給 `funGetUrl` 時以 `setContent`(about:blank)載入,html 內本機 `file://` 與相對路徑資源不會載入(審計 p09 實測);須用 data URL 或給 `funGetUrl`。
+- 首次取得 chrome:下載約 198MB(8 分割)、解出 421MB;每個行程首次使用時校驗 107 檔(雜湊 421MB,約 0.5 秒,負載高時數秒)。
+- Node 被強制終止時 Chrome 行程樹可能成孤兒(playwright 只靠 exit handler)。
+- 下載使用 Node 全域 fetch,預設不讀 HTTP(S)_PROXY(Node 24 可設 `NODE_USE_ENV_PROXY=1`)。
+- 解壓依賴 Windows 內建 `%SystemRoot%\System32\tar.exe`(bsdtar)。
+- alive 之「瀏覽器層錯誤→關閉本世代→重試成功」路徑以讀碼與單元結構保證,未以殺 chrome 行程之方式實測(會干擾平行之其他測試)。
+
+## 破壞性/行為變更紀錄
+
+- (h2p1105,2026-12-12)①`width`、`height`、`scale` 與其組合有上限(R21 規則 2):超過者於啟動瀏覽器前 reject `invalid <名稱>: must be at most <上限>`,不再得 Playwright 之原錯誤或卡至逾時;②截圖以外之各步驟失敗亦以固定訊息 `<步驟> failed (<errType>[ <errCode>]) in <anchor>` reject,原錯誤只交 `opt.funLog`;未給 `opt.funLog` 時每個失敗之步驟皆 `console.warn(label, safe)`;寫錯誤檔、刪 html 暫存檔失敗之附記只含錯誤類型與代碼(R23 規則 4);③`opt.rejectOnPageError: true` 時限時內未 `load` 之頁面視為該次失敗(`waitPageSettled failed (no-load)`),依 `retry` 重試(R18 規則 3);未給者不變;④alive 之 context 釋放與頁面補關改於 `finally`、`getContext` 於建 context 後再比對世代(R20 已知限制④⑤收尾);⑤限時後一律移除斷線監聽(R17 規則 6)。有效輸入之輸出圖不變;公開簽章不變。README〈Notes〉〈頁面完成之判定〉〈尺寸上限〉〈Breaking changes〉。
+- (h2p1079,2026-12-12)①alive 之 context 快取上限 8,逐出最久未用者(R20;`onTrace` 新增 `context-evict`);②`width`、`height`、`scale` 非預期之輸入改取預設(700、400、3),不再 reject(R21;原 `width is not a number`、`width <= 0` 等 6 種訊息移除);③`opt.executablePath` 無效之訊息改為固定字串,不含路徑(R22);④截圖失敗以固定訊息 reject,原錯誤只交新增之 `opt.funLog`(新增 `opt.logDetail`;R23);⑤逾時處置之 `browser-close` 於關閉期間斷線即為 `closed: true`(R17 規則 6)。有效輸入之輸出圖不變。README〈Notes〉。
+- (pm-h2p,2026-11-13)瀏覽器改經 w-playwright 啟動(R19):相依 `playwright-core` → `w-playwright`;啟動參數多一串 `--disable-features=<Playwright 預設>,AutofillAiWalletPrivatePasses`(取代 Playwright 自帶之一串);啟動失敗之訊息改為 `[code] 固定詞彙`(如 `[E_LAUNCH] browser launch failed`),不含 Playwright 原錯誤;`PWDEBUG`(inspector)、`SELENIUM_REMOTE_URL` 有值即啟動失敗;`W_PLAYWRIGHT_LOGON_GUARD=1` 時啟動前讀錯誤密碼次數。自帶 Chrome 138 之出圖與基準圖 base64 逐字相同。README〈瀏覽器之啟動(w-playwright)〉〈Breaking changes〉。
+- (h2p236,2026-11-03)載入後一律等 `load` 與靜止窗(R18):每次出圖約多 `load` 與最後一次請求結束之間的時間;負載下原本會漏判之頁面錯誤改為失敗、原本空白或未完成之圖改為完整;永不 `load` 之頁面最多多等 60 秒(仍出圖);步驟名新增 `waitPageSettled`、`onTrace` 新增 `page-settled`。靜態頁面之 PNG 位元組不變。
+
+- (實作 run03,2026-10-16)見主控任務 20261014075905 之〈run03-修正報告〉之行為變更清單。
+- (bin-html2png,2026-10-29)見 README〈Breaking changes〉與主控任務 20261028054319 之〈bin-html2png-修正報告〉:chrome 改經 `ensureBins`(快取 `bin-cache/`)、移除舊位置查找、`W_HTML2PNG_CHROME_DIR`、`W_HTML2PNG_SKIP_DOWNLOAD`、`postinstall`、`src/autoDownloadFiles.mjs` 等與主幹 `chrome/`;取不到 chrome 之字串改為 `[錯誤碼] 說明`。

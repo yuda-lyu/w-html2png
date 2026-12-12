@@ -34,7 +34,7 @@ A package for html to png by chromium.
 npm i w-html2png
 ```
 
-- 安裝即帶入自有套件 `w-playwright`(及其精確釘版之 `playwright-core` 1.64.1);本套件不直接依賴 `playwright`／`playwright-core`,使用端不需另裝.瀏覽器一律經 `w-playwright` 啟動,見 [瀏覽器之啟動](#瀏覽器之啟動w-playwright).
+- 安裝即帶入自有套件 `w-playwright`(及其精確釘版之 `playwright-core`;`w-playwright` 1.0.15 釘 1.65.2);本套件不直接依賴 `playwright`／`playwright-core`,使用端不需另裝.瀏覽器一律經 `w-playwright` 啟動,見 [瀏覽器之啟動](#瀏覽器之啟動w-playwright).
 - 預設之瀏覽器為本套件自帶之免安裝 Chrome(Windows),首次調用時經 `WHtml2png.ensureBins()` 取得,見 [外部執行檔](#外部執行檔);不需 `npx playwright install`.
 
 #### Example for function:
@@ -89,8 +89,8 @@ testa()
 - **Page globals**: the page preloads lodash (`_`) and wsemi (`w`) from the installed packages, so no network is needed for them.
 - **Content is inserted verbatim** (including `$&`, `$'`, `$$`). `execJsHead`/`execJsPost` are inline scripts and must not contain a literal `</script>` (write `<\/script>`). URLs in `stylesHead`/`scriptsHead` must not contain double quotes.
 - **Local files**: without `opt.funGetUrl` the page is loaded by `setContent` (about:blank), so `file://` and relative paths in the html are not loaded. Use data URLs or give `opt.funGetUrl`.
-- **Errors**: rejections are always message strings. Set `opt.rejectOnPageError: true` to reject when the page throws (default keeps returning the image). A given `opt.executablePath` that is not an existing file rejects with `invalid opt.executablePath: must be an existing file` (the path is not echoed). A failed screenshot rejects with `page.screenshot() failed (<error type>)`, with a system or Node error code appended only when the error carries one (e.g. `(Error ECONNRESET)`); Playwright's original error goes only to `opt.funLog(label, safe, detail)` (credentials masked; without `opt.funLog`, `console.warn` prints only the label and the safe summary, and with `opt.logDetail: true` it prints the label and the masked detail instead).
-- **Size arguments**: `width`, `height` (default 700, 400) are rounded to integers and must be at least 1 (i.e. ≥ 0.5); `scale` (default 3) must be a positive number. Unexpected values (non-numbers, `NaN`, `Infinity`, values that round below 1, `scale` ≤ 0) fall back to the defaults instead of rejecting.
+- **Errors**: rejections are always message strings. Set `opt.rejectOnPageError: true` to reject when the page throws, and also when the page does not reach `load` within 60 seconds (`waitPageSettled failed (no-load)`, retried per `opt.retry`); without it both cases keep returning the image. A given `opt.executablePath` that is not an existing file rejects with `invalid opt.executablePath: must be an existing file` (the path is not echoed). A failed step rejects with the fixed line `<step> failed (<error type>) in <where>`, with a system or Node error code appended only when the error carries one (e.g. `(Error ECONNRESET)`); the steps are `browser.newContext()`, `context.newPage()`, `page.setViewportSize()`, `page.goto()`, `page.setContent()`, `funPageWait`, `page.screenshot()`, `page.close()`, `release()` and `write html file for funGetUrl`. The original error (it may carry Playwright's call log, file paths or URLs) goes only to `opt.funLog(label, safe, detail)` (credentials masked; without `opt.funLog`, `console.warn` prints only the label and the safe summary for every failed step, and with `opt.logDetail: true` it prints the label and the masked detail instead). Errors thrown by `opt.funGetUrl` and page errors keep their own message (credentials masked).
+- **Size arguments**: `width`, `height` (default 700, 400) are rounded to integers and must be at least 1 (i.e. ≥ 0.5); `scale` (default 3) must be a positive number. Unexpected values (non-numbers, `NaN`, `Infinity`, values that round below 1, `scale` ≤ 0) fall back to the defaults instead of rejecting. Finite values above the size limits (`width` 100000, `height` 65536, `scale` 1000, output width or height `width * scale`, `height * scale` 500000, output pixels `width * height * scale^2` 100000000) reject before any browser is started, with a fixed message that does not echo the value (e.g. `invalid width: must be at most 100000`); see [尺寸上限](#尺寸上限).
 - **Page completion**: the page errors check and the screenshot wait for the page to finish, independent of machine load; see [頁面完成之判定](#頁面完成之判定).
 - **alive mode**: call `WHtml2png.close()` before a batch script ends so Node can exit. The resident browser keeps one context per `scale` (deviceScaleFactor), at most 8; beyond that the least recently used context is closed (if a call is still using it, it is closed after that call finishes, so in-flight calls are not affected). `opt.onTrace` reports each eviction as a `context-evict` event.
 - **Time limit**: give `opt.timeout` (milliseconds per attempt) to bound a stuck render; see [單次出圖之允許時長](#單次出圖之允許時長optimeout). Without it nothing changes.
@@ -148,6 +148,23 @@ test()
 - 耗時:每次出圖約多 `load` 與最後一次請求結束之間的時間(一般數十至數百毫秒);`load` 早於最後一次網路活動者不增加.
 - 窗外之非同步工作(延遲超過 500 毫秒之計時器、窗結束後才發之請求)不在此保證內,請用 `opt.funPageWait` 等待其完成訊號;等待期間發生之頁面錯誤同樣於截圖前檢查.
 - 等待上限 60 秒.限時內未 `load`(如 `document.open()` 後未 `document.close()`)、請求持續進行中、頁內計時器不回應(主執行緒卡住,或頁面把 `setTimeout` 換掉而不再呼叫回呼)時不視為失敗,續往下檢查與截圖,結果可由 `opt.onTrace` 之 `page-settled` 事件得知;這類頁面每次出圖最多多等 60 秒.
+- 例外:給了 `opt.rejectOnPageError: true` 而限時內未 `load`(`page-settled` 之結果為 `'no-load'`)者,無從確認頁面錯誤皆已收到,視為該次失敗(`waitPageSettled failed (no-load) in fun(page)`),依 `opt.retry` 重試,仍未 `load` 即 reject;請求持續進行中、計時器不回應者不在此例.未給或為 `false` 時照上段續往下出圖.
+
+## 尺寸上限
+
+`width`、`height`、`scale` 取整(或改用預設)後,依下表次序檢查,超過即 reject;檢查先於取得與啟動瀏覽器,訊息為固定詞彙,不回顯所給之值.上限為模組常數,不開放選項.
+
+| 次序 | 檢查 | 上限 | 超過時之訊息 | 依據(本套件自帶 Chrome 138 無頭實測,single 與 alive 相同) |
+|---|---|---|---|---|
+| 1 | `width`(css px) | 100000 | `invalid width: must be at most 100000` | 寬 1e6 可出圖(約 2 秒),1e7 截圖失敗;取可行者之 1/10 |
+| 2 | `height`(css px) | 65536 | `invalid height: must be at most 65536` | 耗時隨高度急增:1e5 約 7 秒、2e5 約 54 秒(近載入之 60 秒時限)、3e5 起載入或設定 viewport 卡至逾時;取 2e5 之約 1/3(約 2.5 秒) |
+| 3 | `scale` | 1000 | `invalid scale: must be at most 1000` | 1×1 之頁面 scale 1e4 可出圖,1e5 截圖失敗;取可行者之 1/10 |
+| 4 | `width * scale`(輸出圖寬,px) | 500000 | `invalid width * scale: must be at most 500000` | 輸出寬 1e6 可出圖,2e6 截圖回傳空資料;取 1/2 |
+| 5 | `height * scale`(輸出圖高,px) | 500000 | `invalid height * scale: must be at most 500000` | 輸出高 5e5 可出圖;與寬同值 |
+| 6 | `width * height * scale^2`(輸出像素數) | 100000000 | `invalid width * height * scale^2: must be at most 100000000` | 2.68e8 可出圖(約 16 秒,記憶體約 5 GB),1e8 約 4~5 秒(約 1.5 GB);每像素皆異色之最壞內容 base64 約 4 字元/像素,1e8 之字串約 4e8 字元,低於 Node 字串長度上限之 3/4 |
+
+- 上限內之有限值皆可出圖:100000×1×1、1×65536×1、1×1×1000、100000×1×5、1×50000×10、10000×10000×1(寬×高×scale)於 single 與 alive 實測皆 1~6 秒出圖.實際耗時與記憶體依頁面內容與機器而異,接近像素上限之輸出需數 GB 記憶體.
+- 非數字、`NaN`、`Infinity`、取整後小於 1 等非預期值照舊改用預設(見 Notes),不受本節影響.
 
 ## 單次出圖之允許時長(opt.timeout)
 
@@ -227,7 +244,7 @@ catch (err) {
 
 本版不保留舊版相容(程式碼品質優先,破壞性變更由下游連帶修正):
 
-- 瀏覽器改經自有套件 `w-playwright` 啟動:相依移除 `playwright-core`、加入 `w-playwright`(其相依為精確 `playwright-core` 1.64.1;依賴樹之 `playwright-core` 為他版時拒絕啟動).
+- 瀏覽器改經自有套件 `w-playwright` 啟動:相依移除 `playwright-core`、加入 `w-playwright`(其相依為精確版之 `playwright-core`,`w-playwright` 1.0.15 為 1.65.2;依賴樹之 `playwright-core` 為他版時拒絕啟動).
 - 啟動參數於本套件既有參數之後多一串 `--disable-features=<Playwright 預設>,AutofillAiWalletPrivatePasses`(恰一串;原 Playwright 自帶之一串去掉,停用之功能為其超集).自帶之 Chrome 138 出圖不受影響.
 - 啟動失敗之訊息改為 `w-playwright` 之固定詞彙並帶錯誤碼(如 `[E_LAUNCH] browser launch failed`),不再含 Playwright 之原錯誤(含執行檔路徑與呼叫紀錄).
 - 環境變數 `PWDEBUG`(inspector 模式)或 `SELENIUM_REMOTE_URL` 有值時啟動即失敗(`[E_ENV] ...`);`W_PLAYWRIGHT_LOGON_GUARD=1` 時每次啟動前讀錯誤密碼次數(見 [瀏覽器之啟動](#瀏覽器之啟動w-playwright)).
@@ -243,6 +260,9 @@ catch (err) {
 - 給了而非既有檔案之 `opt.executablePath`,reject 之字串由 `invalid opt.executablePath[<路徑>]` 改為固定之 `invalid opt.executablePath: must be an existing file`(不回顯路徑).
 - 截圖失敗之 reject 不再含 Playwright 之原錯誤訊息,改為固定之 `page.screenshot() failed (<錯誤類型>[ <代碼>])`;原錯誤只交給 `opt.funLog`(遮罩後;未給時 `console.warn` 只印標籤與安全摘要).
 - alive 模式之常駐瀏覽器每個 `scale` 一個 context,至多 8 個,逾者關閉最久未用者(使用中者待該次呼叫結束才關).
+- `width`、`height`、`scale` 新增上限(見 [尺寸上限](#尺寸上限)):超過者 reject 固定訊息(如 `invalid width: must be at most 100000`),不再交給瀏覽器而得 Playwright 之原錯誤或卡至逾時.
+- 截圖以外之步驟失敗(`browser.newContext()`、`context.newPage()`、`page.setViewportSize()`、`page.goto()`、`page.setContent()`、`funPageWait`、`page.close()`、`release()`、寫 `funGetUrl` 之 html 暫存檔)之 reject 亦不再含原錯誤訊息,改為固定之 `<步驟> failed (<錯誤類型>[ <代碼>])`;原錯誤只交給 `opt.funLog`.未給 `opt.funLog` 時,每個失敗之步驟皆以 `console.warn` 印出標籤與安全摘要.寫錯誤檔(`opt.writeError`)或刪除 html 暫存檔失敗之附記同樣只含錯誤類型與代碼.
+- `opt.rejectOnPageError: true` 時,限時內未 `load` 之頁面視為該次失敗(`waitPageSettled failed (no-load)`),依 `opt.retry` 重試後 reject;未給者不變.
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-html2png/WHtml2png.html).

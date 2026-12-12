@@ -129,6 +129,7 @@ describe('unit-diagScreenshot', function() {
     it('writeError: 錯誤檔內容同reject之固定訊息, 不含原錯誤', async function() {
         let r = await settle(call({ mode: 'single', writeError: true, funLog: () => {} }))
         assert.strict.equal(r.ok, false)
+        assert.strict.equal(r.e, 'page.screenshot() failed (Error) in fun(page)\n') //寫錯誤檔成功者, reject不附「can not write error file」(h2p1105 mutcheck M076補案)
         let fns = fs.readdirSync(fdTest).filter((v) => /^err_.*_all\.json$/.test(v))
         assert.strict.equal(fns.length, 1)
         let c = fs.readFileSync(path.join(fdTest, fns[0]), 'utf8')

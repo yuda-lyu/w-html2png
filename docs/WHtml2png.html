@@ -93,13 +93,15 @@ alive模式依scale(deviceScaleFactor)常駐context, 每個常駐瀏覽器至多
 stylesHead與scriptsHead之網址置於屬性內, 不得含雙引號;
 未給opt.funGetUrl時以setContent載入(about:blank), html內之本機檔案(file://)與相對路徑資源不會載入, 請改用data url或給opt.funGetUrl</p>
 <p>載入後一律等待頁面確實完成才檢查頁面錯誤、執行opt.funPageWait與截圖: 先等load(同步腳本與load事件處理皆已執行), 再等靜止窗(自load與最後一次網路活動起500毫秒內無請求且進行中之請求皆已結束, 以頁面自身之計時器等待, 故load前所設且延遲不超過500毫秒之計時器必已執行); 窗外之非同步工作請用opt.funPageWait等待;
-等待上限60秒, 未達成不視為失敗而續往下</p></li></ul></dd>
+等待上限60秒, 未達成不視為失敗而續往下(給了opt.rejectOnPageError為true而限時內未load者除外, 見該選項)</p>
+<p>尺寸上限(不開放設定, 以本套件自帶chrome無頭實測, 見README〈尺寸上限〉): 寬100000、高65536、scale 1000、輸出之寬或高(寬或高×scale)500000、輸出像素(寬×高×scale²)100000000;
+超過即reject固定訊息(如'invalid width: must be at most 100000'), 不回顯所給之值, 不啟動瀏覽器</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WHtml2png.mjs.html">WHtml2png.mjs</a>, <a href="WHtml2png.mjs.html#line1654">line 1654</a>
+        <a href="WHtml2png.mjs.html">WHtml2png.mjs</a>, <a href="WHtml2png.mjs.html#line1763">line 1763</a>
     </li></ul></dd>
     
 
@@ -249,7 +251,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入圖片原始寬度數字，單位px，有效數字(數字或數字字串)四捨五入取整，須為1以上(即0.5以上)，非預期之輸入(非有效數字、取整後小於1)改用預設，預設700</p></td>
+            <td class="description last"><p>輸入圖片原始寬度數字，單位px，有效數字(數字或數字字串)四捨五入取整，須為1以上(即0.5以上)，非預期之輸入(非有效數字、取整後小於1)改用預設，取整後超過100000則reject'invalid width: must be at most 100000'，預設700</p></td>
         </tr>
 
     
@@ -289,7 +291,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入圖片原始高度數字，單位px，有效數字(數字或數字字串)四捨五入取整，須為1以上(即0.5以上)，非預期之輸入(非有效數字、取整後小於1)改用預設，預設400</p></td>
+            <td class="description last"><p>輸入圖片原始高度數字，單位px，有效數字(數字或數字字串)四捨五入取整，須為1以上(即0.5以上)，非預期之輸入(非有效數字、取整後小於1)改用預設，取整後超過65536則reject'invalid height: must be at most 65536'，預設400</p></td>
         </tr>
 
     
@@ -329,7 +331,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入欲將圖片放大比例數字，有效正數(數字或數字字串，可為小數)，非預期之輸入(非有效數字、小於等於0)改用預設，預設3</p></td>
+            <td class="description last"><p>輸入欲將圖片放大比例數字，有效正數(數字或數字字串，可為小數)，非預期之輸入(非有效數字、小於等於0)改用預設，超過1000則reject'invalid scale: must be at most 1000'；另寬×scale或高×scale超過500000、寬×高×scale²超過100000000亦reject(訊息為'invalid width * scale: must be at most 500000'、'invalid height * scale: must be at most 500000'、'invalid width * height * scale^2: must be at most 100000000')，預設3</p></td>
         </tr>
 
     
@@ -837,7 +839,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入頁面端發生未捕捉之例外(含未處理之Promise rejection)時是否視為失敗(依retry重試後reject，訊息含頁面錯誤)，預設false(維持出圖)</p></td>
+            <td class="description last"><p>輸入頁面端發生未捕捉之例外(含未處理之Promise rejection)時是否視為失敗(依retry重試後reject，訊息含頁面錯誤)；為true時，載入後等待頁面完成之結果為限時內未load(onTrace之page-settled為'no-load')者亦視為該次失敗(無從確認頁面錯誤皆已收到)，訊息為'waitPageSettled failed (no-load)'，依retry重試；預設false(維持出圖，未load亦續往下)</p></td>
         </tr>
 
     
@@ -957,7 +959,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入觀察回調函數，格式為(e)=&gt;{}，e為凍結之事件物件{ type, ... }，於內部事件發生當下同步呼叫(供測試與診斷以事件而非等待時間同步)，其拋錯與回傳值皆忽略，預設null；type為'attempt'(開始一次嘗試，含attempt、timeout)、'step'(進入步驟，含attempt、step)、'page-settled'(載入後等待頁面完成之結果，含attempt、result為'settled'已靜止、'no-load'限時內未load或頁面已關閉、'busy'限時內未能靜止、'no-timer'頁面計時器未回應或'error'頁面內等待反覆失敗；後四者不視為失敗，續往下檢查與截圖)、'timeout'(該次嘗試逾時，含attempt、step、timeout)、'page-close-start'(逾時後開始限時關閉頁面，含attempt)、'page-close'(逾時後關閉頁面之結果，含attempt、closed)、'browser-close-start'(開始限時關閉瀏覽器)、'browser-close'(限時關閉瀏覽器之結果，含closed)、'browser-kill'(強制結束之處置，含result為'killed'、'gone'、'no-pid'、'unverified'、'failed'或'unconfirmed'，及pid)、'cancelled'(已逾時之嘗試於其進行中之步驟成功返回後被放棄，含attempt、step；以錯誤返回者不通知；此事件與逾時之嘗試其後的'step'可能在呼叫已reject之後才通知)、'retry'(失敗後即將等待再試，含attempt、wait)、'context-evict'(alive模式之常駐context超過上限8而逐出最久未用者，含scale與busy，busy為true代表其仍有進行中之呼叫而待其結束才關閉；通知取用新scale而觸發逐出之呼叫)；'browser-kill'的result為'gone'時代表與瀏覽器之連線已斷而未結束行程，單次出圖成功後釋放瀏覽器失敗(如pid不明)不影響回傳圖片，僅經此事件可見</p></td>
+            <td class="description last"><p>輸入觀察回調函數，格式為(e)=&gt;{}，e為凍結之事件物件{ type, ... }，於內部事件發生當下同步呼叫(供測試與診斷以事件而非等待時間同步)，其拋錯與回傳值皆忽略，預設null；type為'attempt'(開始一次嘗試，含attempt、timeout)、'step'(進入步驟，含attempt、step)、'page-settled'(載入後等待頁面完成之結果，含attempt、result為'settled'已靜止、'no-load'限時內未load或頁面已關閉、'busy'限時內未能靜止、'no-timer'頁面計時器未回應或'error'頁面內等待反覆失敗；後四者不視為失敗，續往下檢查與截圖，惟給了opt.rejectOnPageError為true時'no-load'視為該次失敗)、'timeout'(該次嘗試逾時，含attempt、step、timeout)、'page-close-start'(逾時後開始限時關閉頁面，含attempt)、'page-close'(逾時後關閉頁面之結果，含attempt、closed)、'browser-close-start'(開始限時關閉瀏覽器)、'browser-close'(限時關閉瀏覽器之結果，含closed)、'browser-kill'(強制結束之處置，含result為'killed'、'gone'、'no-pid'、'unverified'、'failed'或'unconfirmed'，及pid)、'cancelled'(已逾時之嘗試於其進行中之步驟成功返回後被放棄，含attempt、step；以錯誤返回者不通知；此事件與逾時之嘗試其後的'step'可能在呼叫已reject之後才通知)、'retry'(失敗後即將等待再試，含attempt、wait)、'context-evict'(alive模式之常駐context超過上限8而逐出最久未用者，含scale與busy，busy為true代表其仍有進行中之呼叫而待其結束才關閉；通知取用新scale而觸發逐出之呼叫)；'browser-kill'的result為'gone'時代表與瀏覽器之連線已斷而未結束行程，單次出圖成功後釋放瀏覽器失敗(如pid不明)不影響回傳圖片，僅經此事件可見</p></td>
         </tr>
 
     
@@ -997,7 +999,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入診斷輸出函數，格式為(label, safe, detail)=&gt;{}，給予時診斷輸出只交給它(不寫console)，label為固定詞彙，safe為安全摘要(step、attempt、errType、errCode)，detail為外部原錯誤(經wsemi遮罩憑證後之副本)；目前用於截圖失敗(reject為固定訊息'page.screenshot() failed (錯誤類型[ 代碼])'，代碼僅於原錯誤帶有系統或Node錯誤碼時附上，不含Playwright之原錯誤)；未給時console.warn只輸出label與safe，預設null</p></td>
+            <td class="description last"><p>輸入診斷輸出函數，格式為(label, safe, detail)=&gt;{}，給予時診斷輸出只交給它(不寫console)，label為固定詞彙，safe為安全摘要(step、attempt、errType、errCode)，detail為外部原錯誤(經wsemi遮罩憑證與引號內路徑後之副本)；用於出圖各步驟之失敗(建立context、開頁、設定視窗大小、載入、funPageWait、截圖、關閉頁面、釋放瀏覽器、寫html暫存檔、寫錯誤檔、刪除html暫存檔，label為'w-html2png: &lt;步驟&gt; failed')，reject與錯誤檔皆為固定訊息'&lt;步驟&gt; failed (錯誤類型[ 代碼])'(如'page.screenshot() failed (Error)'、'context.newPage() failed (Error)'、'write html file for funGetUrl failed (Error ENOTDIR)')，代碼僅於原錯誤帶有系統或Node錯誤碼時附上，不含Playwright或Node之原錯誤(使用端之funGetUrl所拋之錯誤與頁面錯誤則保留其訊息並遮罩憑證)；未給時console.warn只輸出label與safe，預設null</p></td>
         </tr>
 
     
@@ -1190,7 +1192,7 @@ testa()
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve為回傳base64圖片，reject為錯誤訊息字串(opt.executablePath給了而非既有檔案時為'invalid opt.executablePath: must be an existing file'，不含所給之路徑；取不到套件自帶之chrome時為'[錯誤碼] 說明'，錯誤碼如E_OFFLINE_MISSING、E_HASH_MISMATCH，離線缺檔為'[E_OFFLINE_MISSING] '加組名與固定說明，字串不帶路徑與sha256，放置位置請呼叫ensureBins()自其錯誤之err.missing[]取得；啟動瀏覽器失敗時訊息含'[錯誤碼] 說明'，錯誤碼如E_LAUNCH、E_LAUNCH_TIMEOUT、E_LOGON_GUARD)</p>
+    <p>回傳Promise，resolve為回傳base64圖片，reject為錯誤訊息字串(opt.executablePath給了而非既有檔案時為'invalid opt.executablePath: must be an existing file'，不含所給之路徑；寬、高、scale超過尺寸上限時為'invalid &lt;名稱&gt;: must be at most &lt;上限&gt;'；出圖各步驟失敗時為'&lt;步驟&gt; failed (錯誤類型[ 代碼]) in &lt;錨點&gt;'(見opt.funLog)；取不到套件自帶之chrome時為'[錯誤碼] 說明'，錯誤碼如E_OFFLINE_MISSING、E_HASH_MISMATCH，離線缺檔為'[E_OFFLINE_MISSING] '加組名與固定說明，字串不帶路徑與sha256，放置位置請呼叫ensureBins()自其錯誤之err.missing[]取得；啟動瀏覽器失敗時訊息含'[錯誤碼] 說明'，錯誤碼如E_LAUNCH、E_LAUNCH_TIMEOUT、E_LOGON_GUARD)</p>
 </div>
 
 
@@ -1249,7 +1251,7 @@ testa()
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 12 2026 15:37:40 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 12 2026 23:09:27 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

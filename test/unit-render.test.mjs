@@ -5,6 +5,7 @@ import assert from 'assert'
 import WHtml2png from '../src/WHtml2png.mjs'
 import { decodePng, classifyCenter } from './tools/png.mjs'
 import { setBinEnv } from './tools/binEnv.mjs'
+import { settledRun } from './tools/settledRun.mjs'
 
 
 //規則R1: 內容中之$樣式與佔位字樣於頁面中逐字呈現; 頁內自檢後塗色: 綠=逐字, 紅=被改寫, 白=腳本壞掉; 自檢碼本身以字元碼組期望字串
@@ -15,8 +16,9 @@ let paint = (cond) => `document.body.style.background = (${cond}) ? "rgb(0,255,0
 let onload = (body) => `window.addEventListener("load", function () { ${body} });`
 
 
+//draw, 經settledRun: 頁內自檢之塗色(頁尾腳本、load事件處理)只於頁面完成載入後才在保證內(R18), 前提以page-settled事件驗(每次嘗試皆已load), 不成立才再做一次(h2p1105, 裁示8a)
 let draw = async (html, opt) => {
-    let b64 = await WHtml2png(200, 100, 1, html, { mode: 'alive', retry: 1, ...opt })
+    let { v: b64 } = await settledRun((onTrace) => WHtml2png(200, 100, 1, html, { mode: 'alive', retry: 1, onTrace, ...opt }))
     let img = decodePng(b64)
     assert.strict.equal(`${img.width}x${img.height}`, '200x100')
     return classifyCenter(img)
@@ -24,6 +26,8 @@ let draw = async (html, opt) => {
 
 
 describe('unit-render', function() {
+
+    this.timeout(900000) //只防懸置: 前提(各次嘗試皆於等待上限內完成載入)不成立時至多再做兩次
 
     let restoreBin = null
 

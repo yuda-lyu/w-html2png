@@ -6,6 +6,7 @@ import { pathToFileURL } from 'url'
 import WHtml2png from '../src/WHtml2png.mjs'
 import { decodePng, classifyCenter } from './tools/png.mjs'
 import { setBinEnv } from './tools/binEnv.mjs'
+import { settledRun } from './tools/settledRun.mjs'
 
 
 //已知限制(文件化): 未給funGetUrl時以setContent(about:blank)載入, html內本機file://與相對路徑資源不載入; data url與funGetUrl(goto file://)可載入
@@ -14,6 +15,8 @@ let probe = 'window.addEventListener("load", function () { var i = document.getE
 
 
 describe('unit-localRes', function() {
+
+    this.timeout(900000) //只防懸置: 前提(各次嘗試皆於等待上限內完成載入)不成立時至多再做兩次
 
     let fpImg = null
     let dataUrl = ''
@@ -41,8 +44,9 @@ describe('unit-localRes', function() {
         }
     })
 
+    //draw, 經settledRun: load事件處理之塗色只於頁面完成載入後才在保證內(R18), 前提以page-settled事件驗(每次嘗試皆已load), 不成立才再做一次(h2p1105, 裁示8a)
     let draw = async (src, opt = {}) => {
-        let b64 = await WHtml2png(200, 100, 1, `<img id="i" src="${src}" style="width:10px;height:10px">`, { mode: 'alive', retry: 1, execJsPost: probe, ...opt })
+        let { v: b64 } = await settledRun((onTrace) => WHtml2png(200, 100, 1, `<img id="i" src="${src}" style="width:10px;height:10px">`, { mode: 'alive', retry: 1, execJsPost: probe, onTrace, ...opt }))
         return classifyCenter(decodePng(b64))
     }
 

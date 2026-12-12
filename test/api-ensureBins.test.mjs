@@ -11,6 +11,7 @@ import { makeFakeBundle, makeFakePkg, putMirrorParts } from './tools/fakeBundle.
 import { setBinEnv, getChromeExe } from './tools/binEnv.mjs'
 import { decodePng, countNonWhite } from './tools/png.mjs'
 import runChild from './tools/child.mjs'
+import { settledRun } from './tools/settledRun.mjs'
 
 
 //規格: 外部執行檔之存放下載校驗與離線(制式規格) D1~D5、O1~O4、M6、E2、E3、§8 T3~T7(T8為主幹模式, 本套件為釘選模式, 不適用)
@@ -550,9 +551,17 @@ describe(`WHtml2png gets chrome through ensureBins (E2, D1)`, function() {
 
     for (let mode of ['single', 'alive']) {
         it(`${mode}: without executablePath, launches chrome.exe of the bundle obtained by ensureBins (cache under the package root), without network`, async function() {
+            this.timeout(900000) //只防懸置: 前提不成立時至多再做兩次
             let r = await ensureBins()
             let fpExe = await getChromeExe()
-            let b64 = await WHtml2png(120, 40, 1, html, { mode, retry: 1 })
+
+            //經settledRun: html內容之繪製只於頁面完成載入後才在保證內(R18), 前提以page-settled事件驗(每次嘗試皆已load), 不成立才再做一次(h2p1105, 裁示8a); 每次重做前關閉常駐瀏覽器並清空啟動紀錄, 使斷言只看前提成立之那一次
+            let { v: b64 } = await settledRun(async (onTrace) => {
+                await WHtml2png.close()
+                launched = []
+                launchedArgs = []
+                return WHtml2png(120, 40, 1, html, { mode, retry: 1, onTrace })
+            })
             assert.ok(countNonWhite(decodePng(b64)) > 1000)
             assert.strict.deepStrictEqual(launched, [fpExe])
             //真啟動(next())之命令列恰一個--disable-features, 為最後一個參數且含守門功能(規則R19)
@@ -573,8 +582,15 @@ describe(`WHtml2png gets chrome through ensureBins (E2, D1)`, function() {
 
         //若仍取組: 快取為空資料夾、離線且無鏡像, 必以E_OFFLINE_MISSING失敗
         let cacheEmpty = path.join(fdt, 'cache-empty')
-        let b64 = await withEnv({ W_BIN_CACHE: cacheEmpty, W_BIN_MIRROR: undefined, W_BIN_OFFLINE: '1' }, () => {
-            return WHtml2png(120, 40, 1, html, { executablePath: fpExe, retry: 1 })
+        this.timeout(900000) //只防懸置: 前提不成立時至多再做兩次
+
+        //經settledRun(同上案): 每次重做前清空啟動紀錄
+        let { v: b64 } = await settledRun((onTrace) => {
+            launched = []
+            launchedArgs = []
+            return withEnv({ W_BIN_CACHE: cacheEmpty, W_BIN_MIRROR: undefined, W_BIN_OFFLINE: '1' }, () => {
+                return WHtml2png(120, 40, 1, html, { executablePath: fpExe, retry: 1, onTrace })
+            })
         })
         assert.ok(countNonWhite(decodePng(b64)) > 1000)
         assert.strict.deepStrictEqual(launched, [fpExe])

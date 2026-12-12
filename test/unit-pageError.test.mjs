@@ -40,13 +40,15 @@ describe('unit-pageError', function() {
         }
     })
 
+    //各出圖案皆經settledRun: 頁尾腳本(execJsPost)之效果與其頁面錯誤只於頁面完成載入後才在保證內(R18), 前提以page-settled事件驗(每次嘗試皆已load), 不以時長推論(h2p1105, 裁示8a)
+    this.timeout(900000) //只防懸置: 前提不成立時至多再做兩次
+
     it('control: no page error renders with rejectOnPageError=true', async function() {
-        let b64 = await WHtml2png(200, 100, 1, html, { mode: 'alive', retry: 1, rejectOnPageError: true, execJsPost: draw })
+        let { v: b64 } = await settledRun((onTrace) => WHtml2png(200, 100, 1, html, { mode: 'alive', retry: 1, rejectOnPageError: true, execJsPost: draw, onTrace }))
         assert.ok(countNonWhite(decodePng(b64)) > 10000)
     })
 
     it('page errors are retried according to retry', async function() {
-        this.timeout(900000) //只防懸置: 前提(各次嘗試皆於等待上限內完成載入)不成立時至多再做兩次
         let fdHtml = path.resolve('./test/_tmp/pageError')
         fs.mkdirSync(fdHtml, { recursive: true })
         let v = null
@@ -80,17 +82,20 @@ describe('unit-pageError', function() {
     for (let c of cases) {
 
         it(`${c.id}: rejectOnPageError=true rejects with page error message`, async function() {
-            let err = null
-            await WHtml2png(200, 100, 1, html, { mode: 'alive', retry: 1, rejectOnPageError: true, execJsPost: c.post })
-                .catch((e) => {
-                    err = e
-                })
+            let { v: err } = await settledRun(async (onTrace) => {
+                let e0 = null
+                await WHtml2png(200, 100, 1, html, { mode: 'alive', retry: 1, rejectOnPageError: true, execJsPost: c.post, onTrace })
+                    .catch((e) => {
+                        e0 = e
+                    })
+                return e0
+            })
             assert.strict.equal(typeof err, 'string')
             assert.ok(err.includes('page error') && err.includes(c.msg), err)
         })
 
         it(`${c.id}: default keeps resolving (backward compatible)`, async function() {
-            let b64 = await WHtml2png(200, 100, 1, html, { mode: 'alive', retry: 1, execJsPost: c.post })
+            let { v: b64 } = await settledRun((onTrace) => WHtml2png(200, 100, 1, html, { mode: 'alive', retry: 1, execJsPost: c.post, onTrace }))
             assert.ok(typeof b64 === 'string' && b64.length > 0)
         })
 

@@ -1,0 +1,286 @@
+import './tools/fetchBlock.mjs'
+import fs from 'fs'
+import path from 'path'
+import assert from 'assert'
+import WHtml2png from '../src/WHtml2png.mjs'
+import { installFake, makeTracer, FAKE_STEP_ERROR } from './tools/fakeChromium.mjs'
+
+
+//規則R23(h2p1105擴及同類站點): 截圖以外之各步驟失敗亦reject固定訊息('<步驟> failed (錯誤類型[ 代碼])' in <錨點>), 不含Playwright或Node原錯誤之外來值(記號、路徑、網址帳密); 原錯誤只經wsemi getDiag交opt.funLog(dspec〈診斷輸出與遮罩〉D1、D2), 使用端之回調與頁面錯誤保留其訊息而遮罩憑證(D3)
+//規則R20第4點: 取得瀏覽器後不論流程如何結束(含掛事件拋錯而跳出頁面流程), 皆釋放本呼叫之瀏覽器或context, 已開之頁面亦關閉
+//以假playwright瀏覽器之cfg.fail使各步驟以含記號、路徑與網址帳密之錯誤結束(代表Playwright原錯誤, 見fakeChromium之FAKE_STEP_ERROR)
+let fdTest = path.resolve('./test/_tmp/diagSteps')
+let html = '<div>x</div>'
+let exe = process.execPath //executablePath只需為存在之檔案(w-playwright所呼叫之BrowserType已以setBrowserTypeForTest取代, 不會執行)
+let settle = (pm) => pm.then((v) => ({ ok: true, v }), (e) => ({ ok: false, e: String(e) }))
+let secrets = ['FAKE-SECRET-1105', '/home/fake-user', 'fake-pw-1105', 'Protocol error', 'Target.fake']
+let call = (opt) => WHtml2png(100, 50, 1, html, { executablePath: exe, retry: 1, fdHtml: fdTest, fdErr: fdTest, ...opt })
+
+//captureConsole, 暫換console之各通道, 收集其引數, 回傳{ calls, restore }
+let captureConsole = () => {
+    let calls = []
+    let keep = {}
+    for (let k of ['log', 'warn', 'error', 'info']) {
+        keep[k] = console[k]
+        console[k] = (...args) => {
+            calls.push([k, ...args])
+        }
+    }
+    return {
+        calls,
+        restore: () => {
+            for (let k of Object.keys(keep)) {
+                console[k] = keep[k]
+            }
+        },
+    }
+}
+
+//run, 以funLog收集診斷並攔console(給了funLog時console應無輸出), 回傳{ r, logs, cons }
+let run = async (opt) => {
+    let logs = []
+    let funLog = (label, safe, detail) => {
+        logs.push({ label, safe, detail })
+    }
+    let cap = captureConsole()
+    let r = null
+    try {
+        r = await settle(call({ funLog, ...opt }))
+    }
+    finally {
+        cap.restore()
+    }
+    return { r, logs, cons: cap.calls }
+}
+
+//assertNoSecret, reject不含原錯誤之外來值(R23)
+let assertNoSecret = (s, extra = []) => {
+    for (let v of [...secrets, ...extra]) {
+        assert.strict.equal(s.includes(v), false, `reject should not include [${v}]: ${s}`)
+    }
+}
+
+//assertLog, funLog之一筆: label為固定詞彙, safe為安全摘要, detail為原錯誤之遮罩副本(含記號而不含網址帳密)
+let assertLog = (log, step, attempt = 1) => {
+    assert.strict.equal(log.label, `w-html2png: ${step} failed`)
+    assert.strict.deepStrictEqual(log.safe, { step, attempt, errType: 'Error' }) //D2: 安全摘要
+    assert.strict.equal(log.detail instanceof Error, true)
+    assert.strict.equal(log.detail.message.includes('FAKE-SECRET-1105'), true) //R23: 原錯誤交funLog
+    assert.strict.equal(log.detail.message.includes('fake-pw-1105'), false) //D3: 網址帳密仍遮
+}
+
+//sites, 各步驟之注入點(cfg.fail之操作)、步驟名(訊息與label)、錨點與所需選項; modes為適用之模式
+let sites = [
+    { op: 'newContext', step: 'browser.newContext()', anchor: 'strategy.acquire' },
+    { op: 'route', step: 'browser.newContext()', anchor: 'strategy.acquire' }, //攔截函式庫網址屬建立context之一部分
+    { op: 'newPage', step: 'context.newPage()', anchor: 'context.newPage()' },
+    { op: 'setViewportSize', step: 'page.setViewportSize()', anchor: 'fun(page)' },
+    { op: 'setContent', step: 'page.setContent()', anchor: 'fun(page)' },
+    { op: 'goto', step: 'page.goto()', anchor: 'fun(page)', opt: { funGetUrl: () => 'http://127.0.0.1:9/x' } },
+    { op: 'waitForFunction', step: 'funPageWait', anchor: 'fun(page)', opt: { funPageWait: () => true } },
+    { op: 'screenshot', step: 'page.screenshot()', anchor: 'fun(page)' },
+    { op: 'pageClose', step: 'page.close()', anchor: 'page.close()' },
+    { op: 'close', step: 'release()', anchor: 'release()', modes: ['single'] }, //alive之釋放只減使用數, 不會失敗
+]
+
+
+describe('unit-diagSteps', function() {
+
+    this.timeout(60000)
+
+    let env = null
+    let keepUnlink = fs.unlinkSync
+
+    before(function() {
+        assert.ok(secrets.every((s) => FAKE_STEP_ERROR('x').includes(s)), '前提: 假原錯誤含各記號')
+    })
+
+    after(function() {
+        fs.unlinkSync = keepUnlink
+        fs.rmSync(fdTest, { recursive: true, force: true })
+        try {
+            fs.rmdirSync(path.resolve('./test/_tmp')) //尚有其他測試之暫存時非空, 略過
+        }
+        catch (err) {}
+    })
+
+    beforeEach(function() {
+        fs.rmSync(fdTest, { recursive: true, force: true })
+        fs.mkdirSync(fdTest, { recursive: true })
+        fs.writeFileSync(path.join(fdTest, 'blocker'), 'x') //以檔案擋住其下之資料夾, 使寫檔以Node錯誤結束(訊息含路徑)
+        env = installFake()
+    })
+
+    afterEach(async function() {
+        fs.unlinkSync = keepUnlink
+        await env.releaseAll()
+        await WHtml2png.close()
+        env.restore()
+    })
+
+    for (let mode of ['single', 'alive']) {
+
+        for (let s of sites) {
+            if (s.modes && !s.modes.includes(mode)) {
+                continue
+            }
+
+            it(`${mode}: ${s.op}失敗 -> reject為固定訊息'${s.step} failed (Error) in ${s.anchor}', 原錯誤只交funLog`, async function() {
+                env.cfg.fail = { [s.op]: true }
+                let { r, logs, cons } = await run({ mode, ...s.opt })
+                assert.strict.equal(r.ok, false)
+                assert.strict.equal(r.e, `${s.step} failed (Error) in ${s.anchor}\n`) //R23: 固定訊息(錯誤類型)
+                assertNoSecret(r.e)
+                assert.strict.equal(logs.length, 1) //R23: 原錯誤交funLog恰一次
+                assertLog(logs[0], s.step)
+                assert.strict.deepStrictEqual(cons, []) //給了funLog時不寫console
+            })
+
+        }
+
+        it(`${mode}: 截圖與page.close()皆失敗 -> 兩行皆為固定訊息, page.close()之原錯誤亦不入reject`, async function() {
+            env.cfg.fail = { screenshot: true, pageClose: true }
+            let { r, logs } = await run({ mode })
+            assert.strict.equal(r.e, 'page.screenshot() failed (Error) in fun(page)\npage.close() failed (Error) in page.close()\n') //R23
+            assertNoSecret(r.e)
+            assert.strict.equal(logs.length, 2)
+            assertLog(logs[0], 'page.screenshot()')
+            assertLog(logs[1], 'page.close()')
+        })
+
+        it(`${mode}: 開頁後掛事件拋錯(跳出頁面流程) -> reject為固定訊息'exec failed (Error) in exec', 頁面已關閉且本呼叫之瀏覽器或context已釋放(R20第4點)`, async function() {
+            env.cfg.fail = { on: true }
+            let { r, logs } = await run({ mode })
+            assert.strict.equal(r.e, 'exec failed (Error) in exec\n') //R23
+            assertNoSecret(r.e)
+            assert.strict.equal(logs.length, 1)
+            assertLog(logs[0], 'exec')
+            let b = env.launches[0]
+            assert.strict.equal(b.pages.length, 1) //前提: 已開頁
+            assert.strict.equal(b.pages[0].closed, true) //R20第4點: 已開之頁面關閉
+            if (mode === 'single') {
+                assert.strict.equal(b.calls.close, 1) //R20第4點: single釋放即關閉本呼叫之瀏覽器
+                return
+            }
+
+            //alive: 釋放後使用數歸零, 被逐出時即關閉(未釋放者逐出時待其結束才關閉, busy為true)
+            b.cfg.fail = null //清除該常駐瀏覽器之注入(其cfg為啟動時之複本), 其後之呼叫皆正常出圖
+            let tr = makeTracer()
+            for (let i = 2; i <= 9; i++) {
+                let ri = await settle(WHtml2png(100, 50, i, html, { mode, executablePath: exe, retry: 1, fdHtml: fdTest, fdErr: fdTest, onTrace: tr.onTrace }))
+                assert.strict.equal(ri.ok, true, ri.e) //逐一使用相異之scale(2~9), 第9個使scale=1之context被逐出(上限8)
+            }
+            let ev = tr.of('context-evict').find((e) => e.scale === 1)
+            assert.ok(ev, '前提: scale=1之context已被逐出')
+            assert.strict.equal(ev.busy, false) //R20第4點: 拋錯跳出之呼叫亦已釋放
+            assert.strict.equal(b.contexts.find((c) => c.opt.deviceScaleFactor === 1).closed, true)
+        })
+
+    }
+
+    it('single: 開頁後掛事件拋錯 -> 先補關頁面(等其完成)才釋放本呼叫之瀏覽器', async function() {
+        //spec: 規則R20第4點: 跳出頁面流程者於finally補關頁面後才釋放(h2p1105 mutcheck M179補案)
+        env.cfg.fail = { on: true }
+        let pm = run({ mode: 'single' })
+        let b = await env.waitLaunch(1, pm)
+        let pageClosedAtRelease = []
+        let close0 = b.close.bind(b)
+        b.close = (...args) => {
+            pageClosedAtRelease.push(b.pages.map((p) => p.closed)) //釋放(關閉瀏覽器)當下各頁面是否已關閉
+            return close0(...args)
+        }
+        let { r } = await pm
+        assert.strict.equal(r.e, 'exec failed (Error) in exec\n') //前提: 經跳出頁面流程之路徑
+        assert.strict.deepStrictEqual(pageClosedAtRelease, [[true]]) //R20第4點: 釋放時頁面已關閉
+    })
+
+    it('funGetUrl寫html暫存檔失敗 -> reject為固定訊息(錯誤類型 代碼), 不含路徑; 原錯誤交funLog', async function() {
+        let fdHtml = path.join(fdTest, 'blocker', 'MARK-HTML-1105')
+        let { r, logs } = await run({ mode: 'single', fdHtml, funGetUrl: () => 'http://127.0.0.1:9/x' })
+        assert.strict.match(r.e, /^write html file for funGetUrl failed \(Error E[A-Z]+\) in write html file for funGetUrl\n$/) //R23: 固定訊息(錯誤類型 代碼)
+        assertNoSecret(r.e, ['MARK-HTML-1105', 'blocker'])
+        assert.strict.equal(logs.length, 1)
+        assert.strict.equal(logs[0].label, 'w-html2png: write html file for funGetUrl failed')
+        assert.strict.match(logs[0].safe.errCode, /^E[A-Z]+$/)
+        assert.strict.equal(logs[0].detail.message.startsWith(`${logs[0].safe.errCode}: `), true, logs[0].detail.message) //原錯誤交funLog(其引號內之路徑經wsemi遮罩)
+        assert.strict.equal(env.launches.length, 0) //寫檔失敗即不啟動瀏覽器
+    })
+
+    it('writeError寫錯誤檔失敗 -> 附記為固定訊息(錯誤類型 代碼), 不含路徑; 原錯誤交funLog', async function() {
+        env.cfg.fail = { screenshot: true }
+        let fdErr = path.join(fdTest, 'blocker', 'MARK-ERR-1105')
+        let { r, logs } = await run({ mode: 'single', writeError: true, fdErr })
+        assert.strict.match(r.e, /^page\.screenshot\(\) failed \(Error\) in fun\(page\)\ncan not write error file \(Error E[A-Z]+\)\n$/) //R23
+        assertNoSecret(r.e, ['MARK-ERR-1105', 'blocker'])
+        assert.strict.equal(logs.length, 2)
+        assertLog(logs[0], 'page.screenshot()')
+        assert.strict.equal(logs[1].label, 'w-html2png: write error file failed')
+        assert.strict.equal(logs[1].safe.step, 'write error file')
+        assert.strict.equal(logs[1].detail.message.startsWith(`${logs[1].safe.errCode}: `), true, logs[1].detail.message) //原錯誤交funLog(其引號內之路徑經wsemi遮罩)
+    })
+
+    it('逾時之訊息寫錯誤檔失敗 -> 附記為固定訊息(錯誤類型 代碼), 不含路徑', async function() {
+        env.cfg.newPage = 'hang'
+        let fdErr = path.join(fdTest, 'blocker', 'MARK-TERR-1105')
+        let { r, logs } = await run({ mode: 'single', writeError: true, fdErr, timeout: 500 })
+        assert.strict.match(r.e, /^timeout\[500ms\] in context\.newPage\(\)( \([a-z ,-]+\))?\ncan not write error file \(Error E[A-Z]+\)$/) //R23
+        assertNoSecret(r.e, ['MARK-TERR-1105', 'blocker'])
+        let lg = logs.filter((v) => v.label === 'w-html2png: write error file failed')
+        assert.strict.equal(lg.length, 1)
+        assert.strict.equal(lg[0].detail.message.startsWith(`${lg[0].safe.errCode}: `), true, lg[0].detail.message) //原錯誤交funLog
+    })
+
+    it('刪除html暫存檔失敗 -> 錯誤檔內容為固定訊息(錯誤類型 代碼), 不含原錯誤; 原錯誤交funLog; 出圖不受影響', async function() {
+        fs.unlinkSync = (fp, ...args) => {
+            if (String(fp).includes('whweb_')) {
+                let e = new Error(`EPERM: operation not permitted, unlink '${fp}' MARK-DEL-1105`)
+                e.code = 'EPERM'
+                throw e
+            }
+            return keepUnlink(fp, ...args)
+        }
+        let { r, logs } = await run({ mode: 'single', writeError: true, funGetUrl: () => 'http://127.0.0.1:9/x' })
+        fs.unlinkSync = keepUnlink
+        assert.strict.equal(r.ok, true, r.e) //刪除失敗不影響出圖
+        let fns = fs.readdirSync(fdTest).filter((v) => /^err_.*_fpHtml\.json$/.test(v))
+        assert.strict.equal(fns.length, 1)
+        let c = fs.readFileSync(path.join(fdTest, fns[0]), 'utf8')
+        assert.strict.match(c, /^can not delete html\[whweb_[0-9A-Za-z-]+\.html\] \(Error EPERM\)$/) //R23: 固定訊息(錯誤類型 代碼)
+        let id = c.match(/whweb_([0-9A-Za-z-]+)\.html/)[1]
+        assert.strict.equal(fns[0], `err_${id}_fpHtml.json`) //錯誤檔以該次之id命名, 與訊息內之暫存檔名同一id(h2p1105 mutcheck M085補案)
+        assert.strict.equal(c.includes('MARK-DEL-1105'), false)
+        assert.strict.equal(logs.length, 1)
+        assert.strict.equal(logs[0].label, 'w-html2png: delete html file failed')
+        assert.strict.deepStrictEqual(logs[0].safe, { step: 'delete html file', errType: 'Error', errCode: 'EPERM' })
+        assert.strict.equal(logs[0].detail.message.includes('MARK-DEL-1105'), true) //原錯誤交funLog(記號不在引號內, 不被遮罩)
+    })
+
+    it('funGetUrl拋錯 -> reject保留使用端之訊息(D2)而遮罩網址帳密(D3)', async function() {
+        let funGetUrl = () => {
+            throw new Error('fgu-reason-1105 http://fu:fgu-pw-1105@127.0.0.1:9/x')
+        }
+        let { r } = await run({ mode: 'single', funGetUrl })
+        assert.strict.equal(r.ok, false)
+        assert.strict.equal(r.e.includes('fgu-reason-1105'), true, r.e) //D2: 使用端之回調保留其訊息
+        assert.strict.equal(r.e.includes('fgu-pw-1105'), false, r.e) //D3: 遮罩網址帳密
+        assert.strict.equal(r.e.endsWith(' in funGetUrl(fpHtml)\n'), true, r.e)
+    })
+
+    it('rejectOnPageError之頁面錯誤 -> reject保留頁面錯誤訊息(R7)而遮罩網址帳密(D3)', async function() {
+        env.cfg.nav = 'gate'
+        let tr = makeTracer()
+        let pm = run({ mode: 'single', rejectOnPageError: true, onTrace: tr.onTrace })
+        await tr.wait('step', (e) => e.step === 'page.setContent()')
+        let b = await env.waitLaunch(1)
+        let pg = b.pages[0]
+        await pg.waitOrder('setContent')
+        pg.emit('pageerror', new Error('pe-reason-1105 http://fu:pe-pw-1105@127.0.0.1:9/x'))
+        pg.gateNav.resolve()
+        let { r } = await pm
+        assert.strict.equal(r.ok, false)
+        assert.strict.equal(r.e.startsWith('page error: pe-reason-1105'), true, r.e) //R7: 頁面錯誤保留其訊息
+        assert.strict.equal(r.e.includes('pe-pw-1105'), false, r.e) //D3: 遮罩網址帳密
+        assert.strict.equal(r.e.endsWith(' in fun(page)\n'), true, r.e)
+    })
+
+})

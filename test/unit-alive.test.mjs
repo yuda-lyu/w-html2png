@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url'
 import WHtml2png from '../src/WHtml2png.mjs'
 import runChild from './tools/child.mjs'
 import { setBinEnv } from './tools/binEnv.mjs'
+import { settledRun } from './tools/settledRun.mjs'
 
 
 //規則R12: alive只有瀏覽器層錯誤才重啟常駐瀏覽器(其他並發呼叫不受頁面層錯誤牽連); WHtml2png.close()後, close前開始之呼叫不再重試重啟, 行程可自然結束
@@ -38,17 +39,22 @@ describe('unit-alive', function() {
     })
 
     it('a page-level failure of one call does not break concurrent calls', async function() {
+        this.timeout(900000) //只防懸置: 前提不成立時至多再做兩次
         let html = '<div style="width:100px;height:50px;background:blue"></div>'
-        let ok1 = WHtml2png(100, 50, 1, html, { mode: 'alive', retry: 1, funPageWait: waitMs(2500) })
-        let ok2 = WHtml2png(100, 50, 1, html, { mode: 'alive', retry: 1, funPageWait: waitMs(2500) })
-        //funGetUrl延遲1.5秒後失敗(此時ok1、ok2正在頁內等待), 為頁面層錯誤, 不得關閉共用瀏覽器
-        let bad = WHtml2png(100, 50, 1, html, {
-            mode: 'alive',
-            retry: 2,
-            fdHtml: path.join(fdTest, 'html'),
-            funGetUrl: () => new Promise((resolve, reject) => setTimeout(() => reject('fail-on-purpose'), 1500)),
+
+        //經settledRun: ok1、ok2之出圖只於頁面完成載入後才在保證內(R18), 前提以兩者之page-settled事件驗(每次嘗試皆已load; 同一onTrace交給兩者, 以個數對應), 不成立才再做一次(h2p1105, 裁示8a); bad於開頁前即失敗, 不列入前提
+        let { v: rs } = await settledRun((onTrace) => {
+            let ok1 = WHtml2png(100, 50, 1, html, { mode: 'alive', retry: 1, funPageWait: waitMs(2500), onTrace })
+            let ok2 = WHtml2png(100, 50, 1, html, { mode: 'alive', retry: 1, funPageWait: waitMs(2500), onTrace })
+            //funGetUrl延遲1.5秒後失敗(此時ok1、ok2正在頁內等待), 為頁面層錯誤, 不得關閉共用瀏覽器
+            let bad = WHtml2png(100, 50, 1, html, {
+                mode: 'alive',
+                retry: 2,
+                fdHtml: path.join(fdTest, 'html'),
+                funGetUrl: () => new Promise((resolve, reject) => setTimeout(() => reject('fail-on-purpose'), 1500)),
+            })
+            return Promise.allSettled([ok1, ok2, bad])
         })
-        let rs = await Promise.allSettled([ok1, ok2, bad])
         assert.strict.equal(rs[0].status, 'fulfilled', String(rs[0].reason))
         assert.strict.equal(rs[1].status, 'fulfilled', String(rs[1].reason))
         assert.strict.equal(rs[2].status, 'rejected')

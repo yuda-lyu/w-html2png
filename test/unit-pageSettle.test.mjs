@@ -8,6 +8,7 @@ import WHtml2png from '../src/WHtml2png.mjs'
 import { decodePng, classifyCenter, countNonWhite } from './tools/png.mjs'
 import { setBinEnv } from './tools/binEnv.mjs'
 import { makeTracer } from './tools/fakeChromium.mjs'
+import { settledRun } from './tools/settledRun.mjs'
 
 
 //規則R18: 真chrome: 頁內人為阻塞使載入返回(networkidle)必早於頁尾腳本與load, 使競態情境決定性地發生(不依賴機器負載):
@@ -28,7 +29,7 @@ let navs = [
 
 describe('unit-pageSettle', function() {
 
-    this.timeout(180000)
+    this.timeout(900000) //只防懸置: 前提(各次嘗試皆於等待上限內完成載入)不成立時至多再做兩次
 
     let restoreBin = null
     let server = null
@@ -73,12 +74,23 @@ describe('unit-pageSettle', function() {
         }
     })
 
-    //run, 回傳{ ok, msg, b64, tr }, 不拋錯
+    //run, 回傳{ ok, msg, b64, tr }, 不拋錯; 經settledRun: 頁尾腳本之效果與其頁面錯誤只於頁面完成載入後才在保證內(R18), 前提以page-settled事件驗(每次嘗試皆已load), 不成立才再做一次(h2p1105, 裁示8a)
     let run = async (html, opt) => {
-        let tr = makeTracer()
-        let r = await WHtml2png(100, 50, 1, html, { retry: 1, execJsHead: block, onTrace: tr.onTrace, ...opt })
-            .then((b64) => ({ ok: true, b64 }), (e) => ({ ok: false, msg: String(e) }))
-        return { ...r, tr }
+        let { v } = await settledRun(async (onTrace) => {
+            let tr = makeTracer()
+            let r = await WHtml2png(100, 50, 1, html, {
+                retry: 1,
+                execJsHead: block,
+                onTrace: (e) => {
+                    onTrace(e)
+                    tr.onTrace(e)
+                },
+                ...opt,
+            })
+                .then((b64) => ({ ok: true, b64 }), (e) => ({ ok: false, msg: String(e) }))
+            return { ...r, tr }
+        })
+        return v
     }
     let color = (r) => {
         assert.strict.equal(r.ok, true, r.msg)

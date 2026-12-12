@@ -34,13 +34,14 @@ function spawnIdle() {
 
 //installFake, 以setBrowserTypeForTest安裝假BrowserType之launch, 回傳env(env.restore還原); env.cfg為預設行為, 各瀏覽器建立時複製一份(browser.cfg), 可於執行中改動
 //cfg.launch:'ok'|'hang'(hang時launch卡住直到env.launchGate.resolve())|'throw'(launch以錯誤結束, w-playwright依真啟動之規則轉為E_LAUNCH)
-//cfg.cdp:'ok'|'hang'; cfg.pid:'child'(預設, 真實空轉行程)|數字|null(CDP不回browser行程)
+//cfg.cdp:'ok'|'hang'|'gate'(待browser.gates.cdp放行才返回; browser.onCdp於被呼叫時解決)|'fail1'(第一次以錯誤結束); cfg.pid:'child'(預設, 真實空轉行程)|數字|null(CDP不回browser行程)
 //cfg.close:'ok'|'hang'|'reject'|'slow'(立即斷線, close()待gates.close放行才返回); cfg.newPage:'ok'|'hang'; cfg.pageClose:'ok'|'hang'; cfg.pageWait:'ok'|'hang'(hang時頁內等待卡住, 頁面關閉即以錯誤結束)
 //cfg.nav:'ok'|'gate'(setContent/goto待page.gateNav放行才返回, 代表networkidle尚未到達)
 //cfg.load:'ok'(立即發出load)|'silent'(回報已load但不發出事件, 事件由測試於載入期間自行發出)|'gate'(待page.gateLoad放行才發出load)|'reject'(限時內未load)|'gate-reject'(待page.gateLoad放行後才以錯誤結束); 頁面關閉時等待中者以錯誤結束
 //cfg.settle(頁內計時器, 即page.evaluate):'ok'(立即返回)|'gate'(每次待page.gateEval放行, 放行後換新閘門)|'hang'(不返回, 頁面關閉時以錯誤結束)|'reject'(每次以錯誤結束)|'reject1'(第一次以錯誤結束, 代表導覽使執行環境銷毀)
 //cfg.screenshot:'ok'|'reject'(以FAKE_SCREENSHOT_ERROR之訊息結束, 代表Playwright之原錯誤含路徑等外來值)|函數(每次截圖以其回傳值為結果: 函數內拋出任意值即以該值結束, 回傳Promise即待其落定, 供共用語料之任意值與測試閘門經真實呼叫點); 頁面記錄截圖之選項(screenshotOpts)
-//cfg.newContext:'ok'|'hang'|'reject1'(該瀏覽器之第一次newContext以錯誤結束, 其後正常); cfg.contextClose:'ok'|'reject'(context已關閉後close()仍以錯誤結束, 代表playwright關閉context時拋錯)
+//cfg.newContext:'ok'|'hang'|'reject1'(該瀏覽器之第一次newContext以錯誤結束, 其後正常)|'gate'(待browser.gates.newContext放行才建立; browser.onNewContext於被呼叫時解決); cfg.contextClose:'ok'|'reject'(context已關閉後close()仍以錯誤結束, 代表playwright關閉context時拋錯)
+//cfg.fail:{ <操作>: true|函數 }, 使該操作以錯誤結束(注入失敗, 規則R23之站點): true為FAKE_STEP_ERROR(操作)之Error(含記號、路徑與網址帳密, 代表Playwright原錯誤之外來值), 函數為以其回傳值結束; 操作為newContext、route、newPage、setViewportSize、setContent、goto、waitForFunction、screenshot、pageClose(頁面仍關閉後才以錯誤結束)、close(瀏覽器close()以錯誤結束而仍連線)、on(page.on同步拋錯)
 //context記錄建立時之選項(opt, 含deviceScaleFactor)與是否已關閉(closed、onClose), 已關閉之context開頁即以錯誤結束(同playwright); 頁面記錄setViewportSize之引數(viewport)
 function installFake(cfg = {}) {
     let restoreSeam = null
@@ -126,8 +127,10 @@ class FakeBrowser extends EventEmitter {
         this.launchOpt = launchOpt
         this.connected = true
         this.pendings = [] //卡住中之操作, 瀏覽器斷線時以錯誤結束(同playwright)
-        this.gates = { close: makeGate(), newPage: makeGate(), cdp: makeGate() }
+        this.gates = { close: makeGate(), newPage: makeGate(), cdp: makeGate(), newContext: makeGate() }
         this.onClose = makeGate()
+        this.onNewContext = makeGate()
+        this.onCdp = makeGate()
         this.calls = { close: 0, cdp: 0, newContext: 0, contextClose: 0, newPage: 0, pageClose: 0, setContent: 0, goto: 0, screenshot: 0 }
         this.contexts = []
         this.pages = []
@@ -145,6 +148,15 @@ class FakeBrowser extends EventEmitter {
 
     isConnected() {
         return this.connected
+    }
+
+    //failOf, cfg.fail[op]有值時回傳該次操作之錯誤值, 否則null
+    failOf(op) {
+        let f = this.cfg.fail && this.cfg.fail[op]
+        if (!f) {
+            return null
+        }
+        return typeof f === 'function' ? f(op) : new Error(FAKE_STEP_ERROR(op))
     }
 
     //disconnect, 瀏覽器斷線: 發出disconnected並使卡住中之操作以錯誤結束
@@ -171,6 +183,7 @@ class FakeBrowser extends EventEmitter {
         this.gates.close.resolve()
         this.gates.newPage.resolve()
         this.gates.cdp.resolve()
+        this.gates.newContext.resolve()
         for (let p of this.pendings) {
             p.reject(new Error('released by test'))
         }
@@ -183,6 +196,10 @@ class FakeBrowser extends EventEmitter {
     close() {
         this.calls.close++
         this.onClose.resolve() //供測試以事件等待「已被要求關閉」
+        let ef = this.failOf('close')
+        if (ef !== null) {
+            return Promise.reject(ef) //拋錯但行程仍在(仍連線)
+        }
         if (this.cfg.close === 'hang') {
             return this.gates.close.pm.then(() => {
                 this.disconnect()
@@ -201,8 +218,16 @@ class FakeBrowser extends EventEmitter {
 
     async newContext(opt) {
         this.calls.newContext++
+        this.onNewContext.resolve()
         if (this.cfg.newContext === 'hang') {
             return this.hang()
+        }
+        if (this.cfg.newContext === 'gate') {
+            await this.gates.newContext.pm //待測試放行(browser.gates.newContext.resolve()), 不隨斷線結束
+        }
+        let ef = this.failOf('newContext')
+        if (ef !== null) {
+            throw ef
         }
         if (this.cfg.newContext === 'reject1' && !this.newContextFailed) {
             this.newContextFailed = true
@@ -215,6 +240,7 @@ class FakeBrowser extends EventEmitter {
 
     async newBrowserCDPSession() {
         this.calls.cdp++
+        this.onCdp.resolve() //供測試以事件等待「已開始取pid」
         if (this.cfg.cdp === 'hang') {
             return this.hang()
         }
@@ -249,7 +275,12 @@ class FakeContext {
         this.pages = []
     }
 
-    async route() {}
+    async route() {
+        let ef = this.b.failOf('route')
+        if (ef !== null) {
+            throw ef
+        }
+    }
 
     browser() {
         return this.b
@@ -282,6 +313,10 @@ class FakeContext {
         if (this.b.cfg.newPage === 'fail') {
             return Promise.reject(new Error('newPage failed'))
         }
+        let ef = this.b.failOf('newPage')
+        if (ef !== null) {
+            return Promise.reject(ef)
+        }
         return Promise.resolve(this.mk())
     }
 
@@ -297,6 +332,9 @@ class FakeContext {
 
 //FAKE_SCREENSHOT_ERROR, cfg.screenshot為'reject'時截圖錯誤之訊息: 代表Playwright原錯誤所帶之外來值(呼叫紀錄、設定檔路徑、網址帳密), 含可辨識之記號供斷言其不外洩
 let FAKE_SCREENSHOT_ERROR = 'page.screenshot: Protocol error (Page.captureScreenshot): FAKE-SECRET-1079 at /home/fake-user/.config/fake-profile http://fu:fake-pw-1079@127.0.0.1:9/x'
+
+//FAKE_STEP_ERROR, cfg.fail注入失敗之訊息(依操作名): 同上, 代表Playwright各步驟原錯誤所帶之外來值
+let FAKE_STEP_ERROR = (op) => `${op}: Protocol error (Target.fake): FAKE-SECRET-1105 at /home/fake-user/.config/fake-profile http://fu:fake-pw-1105@127.0.0.1:9/x`
 
 
 class FakePage {
@@ -321,6 +359,10 @@ class FakePage {
     setDefaultNavigationTimeout() {}
 
     on(ev, fn) {
+        let ef = this.b.failOf('on')
+        if (ef !== null) {
+            throw ef
+        }
         this.listeners[ev] = this.listeners[ev] || []
         this.listeners[ev].push(fn)
     }
@@ -355,6 +397,10 @@ class FakePage {
 
     async setViewportSize(sz) {
         this.viewport = sz
+        let ef = this.b.failOf('setViewportSize')
+        if (ef !== null) {
+            throw ef
+        }
     }
 
     async setContent() {
@@ -363,6 +409,10 @@ class FakePage {
         if (this.b.cfg.nav === 'gate') {
             await this.gateNav.pm
         }
+        let ef = this.b.failOf('setContent')
+        if (ef !== null) {
+            throw ef
+        }
     }
 
     async goto() {
@@ -370,6 +420,10 @@ class FakePage {
         this.record('goto')
         if (this.b.cfg.nav === 'gate') {
             await this.gateNav.pm
+        }
+        let ef = this.b.failOf('goto')
+        if (ef !== null) {
+            throw ef
         }
     }
 
@@ -445,6 +499,10 @@ class FakePage {
         if (mode === 'reject') {
             return Promise.reject(new Error('waitForFunction failed'))
         }
+        let ef = this.b.failOf('waitForFunction')
+        if (ef !== null) {
+            return Promise.reject(ef)
+        }
         if (mode === 'hang') {
             let gate = makeGate()
             this.pendings.push(gate)
@@ -466,6 +524,10 @@ class FakePage {
         }
         if (this.b.cfg.screenshot === 'reject') {
             throw new Error(FAKE_SCREENSHOT_ERROR)
+        }
+        let ef = this.b.failOf('screenshot')
+        if (ef !== null) {
+            throw ef
         }
         return Buffer.from('fake-png')
     }
@@ -494,6 +556,10 @@ class FakePage {
             p.reject(new Error('Target page, context or browser has been closed'))
         }
         this.pendings = []
+        let ef = this.b.failOf('pageClose')
+        if (ef !== null) {
+            return Promise.reject(ef)
+        }
         return Promise.resolve()
     }
 
@@ -552,4 +618,4 @@ function makeTracer() {
 }
 
 
-export { installFake, makeGate, makeTracer, FAKE_SCREENSHOT_ERROR }
+export { installFake, makeGate, makeTracer, FAKE_SCREENSHOT_ERROR, FAKE_STEP_ERROR }

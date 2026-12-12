@@ -225,13 +225,88 @@ describe('unit-ctxLimit', function() {
 
     it('context建立失敗: 該呼叫以建立之錯誤結束, 快取不留失敗之項, 下一次呼叫於同一瀏覽器重新建立並成功', async function() {
         env.cfg.newContext = 'reject1'
-        let r1 = await settle(call(scales[0], { retry: 1 }))
+        let logs = []
+        let r1 = await settle(call(scales[0], { retry: 1, funLog: (label, safe, detail) => logs.push({ label, safe, detail }) }))
         assert.strict.equal(r1.ok, false)
-        assert.strict.equal(r1.e.includes('fake newContext failed'), true, r1.e) //回報建立失敗之原因
+        assert.strict.equal(r1.e, 'browser.newContext() failed (Error) in strategy.acquire\n', r1.e) //R23: 建立失敗之步驟以固定訊息回報(h2p1105起, 原錯誤不入reject)
+        assert.strict.equal(logs.length, 1) //R23: 原錯誤只交診斷出口
+        assert.strict.equal(logs[0].label, 'w-html2png: browser.newContext() failed')
+        assert.strict.equal(String(logs[0].detail && logs[0].detail.message).includes('fake newContext failed'), true) //回報建立失敗之原因(經診斷出口)
         let r2 = await settle(call(scales[0]))
         assert.strict.equal(r2.ok, true, r2.e) //R20: 建立失敗不留快取, 下次呼叫可重試建立
         assert.strict.equal(env.launches.length, 1) //前提: 同一常駐瀏覽器(未重試即不自癒)
         assert.strict.equal(env.launches[0].calls.newContext, 2)
+    })
+
+    it('context建立失敗且retry>1: 屬瀏覽器層錯誤, 重試前關閉本世代, 重試於新世代成功', async function() {
+        //spec: 規則R20/R12: 瀏覽器已啟動但無法建立context屬瀏覽器層錯誤, 附上世代供重試前關閉本世代(h2p1105 mutcheck F1行M010/M011補案)
+        this.timeout(60000) //重試前等待5秒
+        env.cfg.newContext = 'reject1' //第一個瀏覽器之第一次建立失敗
+        let pm = settle(call(scales[0], { retry: 2 }))
+        await env.waitLaunch(1, pm)
+        env.cfg.newContext = 'ok' //其後新啟動之瀏覽器正常建立(各瀏覽器於建立時複製cfg)
+        let r = await pm
+        assert.strict.equal(r.ok, true, r.e) //重試成功
+        assert.strict.equal(env.launches.length, 2) //重試於新世代(新啟動之瀏覽器)
+        assert.strict.equal(env.launches[0].isConnected(), false) //建立失敗之世代已於重試前關閉
+        assert.strict.equal(env.launches[0].calls.newContext, 1) //失敗之世代不再被用來建立context
+    })
+
+    it('等待context建立期間常駐瀏覽器被關閉(WHtml2png.close()): 不回傳已關閉世代之context, 以固定訊息結束而不開頁', async function() {
+        //spec: 規則R20第3點(h2p1105): getContext於context建立完成後再比對世代, 已被關閉者不回傳其context
+        env.cfg.newContext = 'gate'
+        let pm = settle(call(scales[0]))
+        let b = await env.waitLaunch(1, pm)
+        await b.onNewContext.pm //前提: 已開始建立context(等待中)
+        await WHtml2png.close()
+        assert.strict.equal(b.isConnected(), false) //前提: 該世代已關閉
+        b.gates.newContext.resolve() //建立完成(屬已關閉之世代)
+        let r = await pm
+        assert.strict.equal(r.e, 'resident browser has been closed in strategy.acquire\n') //R20第3點、R23: 固定訊息
+        assert.strict.equal(b.calls.newPage, 0) //不以已關閉世代之context開頁
+    })
+
+    it('等待context建立期間常駐瀏覽器被關閉, 而建立本身因關閉而失敗(真playwright之行為): 同樣以固定訊息結束, 不交診斷出口、不開頁', async function() {
+        //spec: 規則R20第3點(h2p1105外審F1): 真playwright於瀏覽器關閉時拒絕進行中之newContext(TargetClosedError); 關閉所致之建立失敗與建立完成後之比對同為常駐瀏覽器已關閉, 不是瀏覽器層錯誤
+        env.cfg.newContext = 'hang' //建立卡住, 瀏覽器斷線時以錯誤結束(同playwright)
+        let logs = []
+        let pm = settle(call(scales[0], { funLog: (label, safe, detail) => logs.push({ label, safe, detail }) }))
+        let b = await env.waitLaunch(1, pm)
+        await b.onNewContext.pm //前提: 已開始建立context(等待中)
+        await WHtml2png.close()
+        assert.strict.equal(b.isConnected(), false) //前提: 該世代已關閉
+        let r = await pm
+        assert.strict.equal(r.e, 'resident browser has been closed in strategy.acquire\n') //R20第3點、R23: 固定訊息
+        assert.strict.equal(logs.length, 0) //關閉所致, 非步驟失敗, 不交診斷出口
+        assert.strict.equal(b.calls.newPage, 0) //不開頁
+    })
+
+    it('啟動期間WHtml2png.close(): 啟動完成後不建立context, 以固定訊息結束', async function() {
+        //spec: 規則R20第3點: getContext於取得瀏覽器後比對世代(h2p1105 mutcheck M028補案)
+        env.cfg.launch = 'hang'
+        let pm = settle(call(scales[0]))
+        let b = await env.waitLaunch(1, pm)
+        let pmClose = WHtml2png.close()
+        env.launchGate.resolve() //啟動完成(屬已關閉之世代)
+        await pmClose
+        let r = await pm
+        assert.strict.equal(r.e, 'resident browser has been closed in strategy.acquire\n') //R20第3點、R23: 固定訊息
+        assert.strict.equal(b.calls.newContext, 0) //不於已關閉之世代建立context
+        assert.strict.equal(b.isConnected(), false) //該世代已關閉
+    })
+
+    it('給了opt.timeout之呼叫於取pid期間WHtml2png.close(): 取得pid後不建立context, 以固定訊息結束', async function() {
+        //spec: 規則R20第3點: getContext於取得pid後比對世代(h2p1105 mutcheck M029補案)
+        env.cfg.cdp = 'gate'
+        let pm = settle(call(scales[0], { timeout: 60000 }))
+        let b = await env.waitLaunch(1, pm)
+        await b.onCdp.pm //前提: 已開始取pid(等待中)
+        await WHtml2png.close()
+        assert.strict.equal(b.isConnected(), false) //前提: 該世代已關閉
+        b.gates.cdp.resolve() //取得pid(屬已關閉之世代)
+        let r = await pm
+        assert.strict.equal(r.e, 'resident browser has been closed in strategy.acquire\n') //R20第3點、R23: 固定訊息
+        assert.strict.equal(b.calls.newContext, 0) //不於已關閉之世代建立context
     })
 
     it('同一scale連續重用: 皆取用同一context(不新建)', async function() {
