@@ -46,5 +46,6 @@
 - (h2p1079)極端負載(負載試驗模式 A:每個 node 行程每秒阻塞 400ms＋6 個壓力行程,頁面載入連續數分鐘逾 60 秒)下,改經 `settledRun` 之案仍以「前提不成立:3 次皆未於 60 秒內載入」明示失敗(非受測性質之反例);模式 B 下 0 紅。接受此明示失敗、或為測試另設可調之載入上限,待裁示。
 - (h2p1079 第二次外審,測試改寫之餘項;皆不致假綠,未修):①`settledRun` 前提成立而該次拋錯即判紅,`load` 後截圖逾產品 60 秒上限(環境)亦判紅;②`unit-dist` 之 dist 側前提(`retry: 1`,自行判定)未排除 `no-timer`(主執行緒於負載下卡住亦會得之);③預設前提要求每次嘗試皆有 `page-settled`,於 `waitPageSettled` 前即拋錯之缺陷會以「前提不成立」之訊息失敗(仍紅,訊息歸因不準);④single 模式每次嘗試含冷啟動,t 可逾 100 秒而 4 個時長皆不成立(明示失敗);⑤常駐模式首個帶 `timeout` 之呼叫可能落在瀏覽器層步驟而關閉暖機之世代,其後時長改為冷啟動。
 - (h2p1105)`settledRun` 已套用至 `unit-pageError`、`unit-pageSettle`、`unit-render`、`unit-WHtml2png`、`unit-alive`、`unit-localRes`、`api-ensureBins` 之頁內效果與出圖案(裁示 8a;未套之案與理由見 `sgud/rule/rulebook_page.md` R18〈測試寫法〉),前提改為每次嘗試皆 `load`;負載試驗(修前鏡像對工作樹,X、Y 兩組)之腳本已備於工作區之暫存夾(不入版控),由主控執行,結果未出。
+- 現況(2026-12-15,wsemi 1.9.114;未發布): `src/ensureBins.mjs` 只把使用端之 `opt` 以 `callerOpt` 交給 wsemi `fsEnsureBins`,由 wsemi 一處檢測(非一般物件或不可讀即以 `E_ARG` 拒收,只取自有屬性、每鍵讀一次,不收 `pkgRoot`、`floatingManifestUrl`),本套件不自行解構.測試 `test/unit-ensureBinsOpt.test.mjs`(4 案).
 - (h2p1105)尺寸上限內之極端組合(接近 1e8 像素)需數 GB 記憶體、高度近 65536 者載入數秒;上限以本機 Chrome 138 無頭實測訂定,換 Chrome 版本或機器時以 R21 規則 2 之量測重驗。
 - `test/unit-binManifest.test.mjs` 「should not pack external executables…」不再要求 `sgud/` 不入 npm 包(專案 `CLAUDE.md`:2026-11-01 起隨 npm 包發布;工作樹中 `.npmignore` 已不列 `sgud`〔主控未提交之批次改動〕)。
