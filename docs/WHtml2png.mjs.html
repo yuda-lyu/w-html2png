@@ -51,15 +51,20 @@ import wpw from 'w-playwright'
 import get from 'lodash-es/get.js'
 import each from 'lodash-es/each.js'
 import size from 'lodash-es/size.js'
+import isarr from 'wsemi/src/isarr.mjs'
 import isearr from 'wsemi/src/isearr.mjs'
+import isstr from 'wsemi/src/isstr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
-import ispint from 'wsemi/src/ispint.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import ispm from 'wsemi/src/ispm.mjs'
 import cdbl from 'wsemi/src/cdbl.mjs'
 import cint from 'wsemi/src/cint.mjs'
+import genErr from 'wsemi/src/genErr.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
+import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import genID from 'wsemi/src/genID.mjs'
 import now2strp from 'wsemi/src/now2strp.mjs'
 import delay from 'wsemi/src/delay.mjs'
@@ -162,17 +167,6 @@ function isWindows() {
 }
 
 
-//isFile, 判斷是否為檔案(跟隨符號連結)
-let isFile = (fp) => {
-    try {
-        return fs.statSync(fp).isFile()
-    }
-    catch (err) {
-        return false
-    }
-}
-
-
 //getBundledChrome, 取得套件自帶免安裝chrome之執行檔路徑: 經ensureBins取得檔案組chrome(首次使用時下載或自鏡像取得並校驗, 之後自快取取得亦校驗), 回傳組內portable/App/Chrome-bin/&lt;chrome版本>/chrome.exe
 //chrome版本由清單(bin/manifest.json)之組內路徑決定, 組內須恰有一個, 否則reject帶code為E_MANIFEST之Error
 let getBundledChrome = async () => {
@@ -180,9 +174,7 @@ let getBundledChrome = async () => {
     let files = r.bundles.chrome.files
     let ks = Object.keys(files).filter((k) => /^portable\/App\/Chrome-bin\/[^/]+\/chrome\.exe$/.test(k))
     if (ks.length !== 1) {
-        let err = new Error(`the bundle chrome must have exactly one portable/App/Chrome-bin/&lt;version>/chrome.exe, found ${ks.length}`)
-        err.code = 'E_MANIFEST'
-        throw err
+        throw genErr('E_MANIFEST', `the bundle chrome must have exactly one portable/App/Chrome-bin/&lt;version>/chrome.exe, found ${ks.length}`)
     }
     return files[ks[0]]
 }
@@ -377,9 +369,9 @@ let waitPageSettled = async (page, st) => {
 }
 
 
-//isPid, 是否為可用之行程pid(安全正整數)
+//isPid, 是否為可用之行程pid(1至2147483647之整數, 同execProcessKillPid之範圍)
 let isPid = (pid) => {
-    return Number.isSafeInteger(pid) &amp;&amp; pid > 0
+    return iseint(pid, { use: 'int32', min: 1 })
 }
 
 
@@ -460,7 +452,7 @@ let killBrowser = async (browser, pidOrFun, trace) => {
         result = 'unverified'
     }
     else {
-        let ok = await raceLimit(execProcessKillPid(pid).then(() => true, () => false), timeProbe, false)
+        let ok = await execProcessKillPid(pid, { timeout: timeProbe }).then(() => true, () => false) //逾時者其結束指令(taskkill)亦被終止
         if (ok) {
             result = (await waitDisconnected(browser)) ? 'killed' : 'unconfirmed'
         }
@@ -865,16 +857,19 @@ let singleStrategy = {
 
 
 //core, alive與single共用之出圖流程: 驗證輸入, 組合html, 依strategy取得context, 開page載入渲染截圖, 失敗重試, 回傳base64; reject一律為錯誤訊息字串
-async function core(width, height, scale, html, opt, strategy) {
+async function core(width, height, scale, html, rd, strategy) {
 
     //st, 本次呼叫開始時之狀態(alive用於判斷其後是否被WHtml2png.close())
     let st = strategy.begin()
 
-    //executablePath, 可由外部指定瀏覽器執行檔(如本機安裝Chrome或Playwright受管之chromium), 未指定則使用套件自帶之免安裝chrome; 皆經launchBrowser(w-playwright)啟動
-    let executablePath = get(opt, 'executablePath')
-    if (!isestr(executablePath)) {
-        executablePath = ''
-    }
+    //rd, opt之逐鍵讀取(進入點以wsemi getOptReader建立, 整次呼叫共用): 只讀一般物件之自有屬性, 每鍵只取一次。規則R24: 一般之鍵給了而無效即改用預設(opt.debug為true時警告); 安全相關之鍵(執行檔路徑、寫入目標)以rd.strict系讀取, 給了而無效即拒絕
+
+    //executablePath, 安全相關(執行檔路徑): 給了而非字串即拒絕, 不改用自帶之chrome; 未給(undefined、null、空字串)使用套件自帶之免安裝chrome, 皆經launchBrowser(w-playwright)啟動
+    let executablePath = rd.strict('executablePath', '', (v) => typeof v === 'string', 'a string')
+
+    //fdHtml, fdErr, 安全相關(寫入目標): 給了而無效即拒絕(不論本次是否寫入); 未給取'./_convertTemp'
+    let fdHtml = rd.strictPath('fdHtml', './_convertTemp', { nonBlank: true })
+    let fdErr = rd.strictPath('fdErr', './_convertTemp', { nonBlank: true })
 
     //isWindows, 套件自帶之免安裝chrome只有Windows版, 故未指定executablePath時須為Windows
     if (!isWindows() &amp;&amp; executablePath === '') {
@@ -922,57 +917,37 @@ async function core(width, height, scale, html, opt, strategy) {
         return Promise.reject('html is not an effective string')
     }
 
-    //modeHeadless
-    let modeHeadless = get(opt, 'modeHeadless')
-    if (modeHeadless !== true &amp;&amp; modeHeadless !== false &amp;&amp; modeHeadless !== 'new' &amp;&amp; modeHeadless !== 'shell') {
-        modeHeadless = 'new' //無頭, 不顯示UI
-        // modeHeadless = false //顯示UI
-    }
+    //modeHeadless, 無頭(不顯示UI)為預設, false顯示UI
+    let modeHeadless = rd.enum('modeHeadless', 'new', [true, false, 'new', 'shell'])
 
-    //stylesHead
-    let stylesHead = get(opt, 'stylesHead')
-    if (!isearr(stylesHead)) {
-        stylesHead = []
-    }
+    //stylesHead, scriptsHead, execJsHead, execJsPost: 陣列; 只有一個元素而該元素無效(如['']、[null]、[{}], 依wsemi isearr之判定)者視為無效, 改用[]
+    let isList = (v) => isarr(v) &amp;&amp; (v.length === 0 || isearr(v))
+    let stylesHead = rd('stylesHead', [], isList, 'an array (a lone element must be effective)', '[]')
+    let scriptsHead = rd('scriptsHead', [], isList, 'an array (a lone element must be effective)', '[]')
 
-    //scriptsHead
-    let scriptsHead = get(opt, 'scriptsHead')
-    if (!isearr(scriptsHead)) {
-        scriptsHead = []
+    //execJsHead, execJsPost, 字串視為單一元素之陣列
+    let readJs = (key) => {
+        let v = rd(key, [], (x) => isstr(x) || isList(x), 'a string or an array (a lone element must be effective)', '[]')
+        if (isestr(v)) {
+            return [v]
+        }
+        return isarr(v) ? v : []
     }
+    let execJsHead = readJs('execJsHead')
+    let execJsPost = readJs('execJsPost')
 
-    //execJsHead
-    let execJsHead = get(opt, 'execJsHead')
-    if (isestr(execJsHead)) {
-        execJsHead = [execJsHead]
-    }
-    if (!isearr(execJsHead)) {
-        execJsHead = []
-    }
-
-    //execJsPost
-    let execJsPost = get(opt, 'execJsPost')
-    if (isestr(execJsPost)) {
-        execJsPost = [execJsPost]
-    }
-    if (!isearr(execJsPost)) {
-        execJsPost = []
-    }
-
-    //funGetUrl
-    let funGetUrl = get(opt, 'funGetUrl')
-
-    //funPageWait
-    let funPageWait = get(opt, 'funPageWait')
+    //funGetUrl, funPageWait
+    let funGetUrl = rd('funGetUrl', null, isfun, 'a function', 'null')
+    let funPageWait = rd('funPageWait', null, isfun, 'a function', 'null')
 
     //rejectOnPageError, 頁面端未捕捉之例外(pageerror)是否視為失敗
-    let rejectOnPageError = get(opt, 'rejectOnPageError') === true
+    let rejectOnPageError = rd('rejectOnPageError', false, isbol, 'a boolean', 'false')
 
     //executablePath
     if (executablePath !== '') {
 
         //check, 訊息為固定詞彙, 不回顯所給之路徑(dspec V19格式、V20)
-        if (!isFile(executablePath)) {
+        if (!fsIsFile(executablePath, { followLink: true })) {
             return Promise.reject('invalid opt.executablePath: must be an existing file')
         }
 
@@ -990,7 +965,7 @@ async function core(width, height, scale, html, opt, strategy) {
 
             //訊息不帶路徑與sha256(規格V20): E_OFFLINE_MISSING時wsemi之訊息指向錯誤物件之missing欄位, 但字串無此欄位, 故改為只含檔名(組名)與固定說明(放置位置請呼叫ensureBins()自其err.missing[]之cachePath、mirrorPath、bundle.files[]取得); 其他錯誤碼沿用wsemi之訊息(其已不帶值與路徑)
             if (get(r.err, 'code') === 'E_OFFLINE_MISSING') {
-                let names = (Array.isArray(get(r.err, 'missing')) ? r.err.missing : []).map((v) => get(v, 'name')).filter((v) => isestr(v))
+                let names = (isarr(get(r.err, 'missing')) ? r.err.missing : []).map((v) => get(v, 'name')).filter((v) => isestr(v))
                 if (names.length === 0) {
                     names = ['chrome']
                 }
@@ -1003,36 +978,20 @@ async function core(width, height, scale, html, opt, strategy) {
 
     }
 
-    //retry, 總嘗試次數(含第一次)
-    let retry = get(opt, 'retry')
-    if (!ispint(retry)) {
-        retry = 3
-    }
-    retry = cint(retry)
+    //retry, 總嘗試次數(含第一次); 非1以上之計數整數(含Infinity、超出計數範圍、十六進位字串)取預設3
+    let retry = rd.int('retry', 3, { use: 'count', min: 1 }, 'an integer from 1 to 4294967295')
 
     //timeout, 單次出圖(每次嘗試)之允許時長(ms), 未給或非預期之輸入(非有效正數、超過計時器上限2147483647、讀取拋錯)視為未給, 不限時(null)
-    let timeout = null
-    try {
-        let v = get(opt, 'timeout')
-        if (isenum(v, { use: 'positive', max: 2147483647 })) {
-            timeout = Math.ceil(Number(v)) //有效數字字串轉為數值後使用; 計時器以整數毫秒為粒度(Node截斷小數), 向上取整使不早於所給時長
-        }
-    }
-    catch (err) {
-        timeout = null
+    let timeout = rd.num('timeout', null, { use: 'positive', max: 2147483647 }, 'a positive number not greater than 2147483647')
+    if (timeout !== null) {
+        timeout = Math.ceil(timeout) //計時器以整數毫秒為粒度(Node截斷小數), 向上取整使不早於所給時長
     }
 
-    //trace, 觀察回調(opt.onTrace), 未給時為null; 回調屬觀察用途, 不得改變本函數既有行為
-    let trace = null
-    try {
-        trace = getTrace(opt)
-    }
-    catch (err) {
-        trace = null
-    }
+    //trace, 觀察回調(opt.onTrace), 未給或非函數時為null; 回調屬觀察用途, 不得改變本函數既有行為。以入口讀得之自有值組新物件交給getTrace, 不讓其讀呼叫端之opt(dspec〈輸入參數之檢測機制〉§4)
+    let trace = getTrace({ onTrace: rd.read('onTrace') })
 
-    //diag, 診斷出口(dspec〈診斷輸出與遮罩〉D1、D2, 經wsemi getDiag): 預設只於console輸出固定詞彙與安全摘要, 外部原錯誤只交opt.funLog(opt.logDetail為true時console輸出遮罩後之細節); 永不拋錯
-    let diag = getDiag(opt, { safeKeys: ['step', 'attempt'] })
+    //diag, 診斷出口(dspec〈診斷輸出與遮罩〉D1、D2, 經wsemi getDiag): 預設只於console輸出固定詞彙與安全摘要, 外部原錯誤只交opt.funLog(opt.logDetail為true時console輸出遮罩後之細節); 永不拋錯; 同上只交自有值
+    let diag = getDiag({ logDetail: rd.read('logDetail'), funLog: rd.read('funLog') }, { safeKeys: ['step', 'attempt'] })
 
     //failed, 步驟失敗轉為固定訊息'&lt;步驟> failed (錯誤類型[ 代碼])'(不含外來之原錯誤, 規則R23), 原錯誤只交診斷出口(label為固定詞彙, safe為step、attempt、errType、errCode); 已被逾時處置放棄之嘗試其結果不採用, 不輸出診斷
     let failed = (c, step, err) => {
@@ -1055,22 +1014,7 @@ async function core(width, height, scale, html, opt, strategy) {
     }
 
     //writeError
-    let writeError = get(opt, 'writeError')
-    if (!isbol(writeError)) {
-        writeError = false
-    }
-
-    //fdHtml
-    let fdHtml = get(opt, 'fdHtml')
-    if (!isestr(fdHtml)) {
-        fdHtml = './_convertTemp'
-    }
-
-    //fdErr
-    let fdErr = get(opt, 'fdErr')
-    if (!isestr(fdErr)) {
-        fdErr = './_convertTemp'
-    }
+    let writeError = rd('writeError', false, isbol, 'a boolean', 'false')
 
     //g, 組合頁面html(單次掃描模板, 內容逐字填入)
     let g = buildHtml({
@@ -1103,7 +1047,7 @@ async function core(width, height, scale, html, opt, strategy) {
     //removeHtml, 刪除funGetUrl場景之html暫存檔(只刪自建者), 失敗時原錯誤交診斷出口, 並依writeError寫錯誤檔(內容為固定詞彙, 規則R23), 不拋錯
     let removeHtml = (fpHtml, id) => {
         try {
-            if (isFile(fpHtml)) {
+            if (fsIsFile(fpHtml, { followLink: true })) {
                 fs.unlinkSync(fpHtml)
             }
         }
@@ -1690,10 +1634,10 @@ async function core(width, height, scale, html, opt, strategy) {
 
 
 //coreAlive, 常駐模式: 出圖後瀏覽器留存供同行程後續呼叫重用, 含引用計數, 結束時重設閒置關閉排程
-async function coreAlive(width, height, scale, html, opt = {}) {
+async function coreAlive(width, height, scale, html, rd) {
     refCount++
     try {
-        let b64 = await core(width, height, scale, html, opt, aliveStrategy)
+        let b64 = await core(width, height, scale, html, rd, aliveStrategy)
         return b64
     }
     finally {
@@ -1704,8 +1648,8 @@ async function coreAlive(width, height, scale, html, opt = {}) {
 
 
 //coreSingle, 單次模式: 每次啟動新瀏覽器出圖後即關閉釋放, Node行程可自然結束
-async function coreSingle(width, height, scale, html, opt = {}) {
-    let b64 = await core(width, height, scale, html, opt, singleStrategy)
+async function coreSingle(width, height, scale, html, rd) {
+    let b64 = await core(width, height, scale, html, rd, singleStrategy)
     return b64
 }
 
@@ -1725,6 +1669,9 @@ async function coreSingle(width, height, scale, html, opt = {}) {
  * 之後自快取取得(每行程首次亦校驗, 一檔不符即整組重取); 安裝套件時不下載; 環境變數W_BIN_CACHE、W_BIN_MIRROR、W_BIN_OFFLINE見README〈外部執行檔〉;
  * 取得chrome永不寫入當前工作路徑(僅opt.fdHtml/opt.fdErr之預設為當前工作路徑下之./_convertTemp)
  *
+ * opt各鍵之無效值處置(規則R24): opt只讀一般物件(原型為Object.prototype或null)之自有屬性; 一般之鍵給了而不屬其種類者視為未給、改用預設(opt.debug為true時警告一次, 有opt.funLog者交之, 否則console.warn);
+ * executablePath、fdHtml、fdErr屬執行檔路徑與寫入目標, 給了而無效即reject, 不改用其他值; opt非一般物件時讀此三鍵即reject'invalid opt: must be a readable object'
+ *
  * 瀏覽器一律經自有套件w-playwright啟動(不直接依賴playwright/playwright-core; 安裝本套件即帶入w-playwright與其精確釘版之playwright-core):
  * 每次啟動之命令列恰一個--disable-features(Playwright預設清單＋AutofillAiWalletPrivatePasses), 因Windows上Chromium 153起每啟動一次即以錯誤密碼替目前使用者登入一次(10分鐘10次即鎖帳號), 停用該功能即不發生, 且Chromium對多個--disable-features只取最後一個;
  * 環境變數PWDEBUG(inspector模式)、SELENIUM_REMOTE_URL不支援(啟動即失敗), 啟動失敗時reject之字串為'[錯誤碼] 說明'(錯誤碼如E_LAUNCH、E_LAUNCH_TIMEOUT、E_LOGON_GUARD、E_ENV、E_PW_VERSION, 由w-playwright定義)
@@ -1732,7 +1679,7 @@ async function coreSingle(width, height, scale, html, opt = {}) {
  * 頁面模板預先載入lodash(全域_)與wsemi(全域w), 皆由本套件相依之本機檔案供應(不需網路), 可於execJsHead、execJsPost使用
  *
  * 內容皆逐字插入頁面(含$&amp;、$'、$$等字樣): html置於div#pl內; execJsHead與execJsPost以inline之script插入, 內容不得含字面&lt;/script>(需要時寫成&lt;\/script>);
- * stylesHead與scriptsHead之網址置於屬性內, 不得含雙引號;
+ * stylesHead與scriptsHead之網址以屬性值逸出(&amp;&lt;>"'`)後插入, 請給原始網址(勿先行HTML逸出);
  * 未給opt.funGetUrl時以setContent載入(about:blank), html內之本機檔案(file://)與相對路徑資源不會載入, 請改用data url或給opt.funGetUrl
  *
  * 載入後一律等待頁面確實完成才檢查頁面錯誤、執行opt.funPageWait與截圖: 先等load(同步腳本與load事件處理皆已執行), 再等靜止窗(自load與最後一次網路活動起500毫秒內無請求且進行中之請求皆已結束, 以頁面自身之計時器等待, 故load前所設且延遲不超過500毫秒之計時器必已執行); 窗外之非同步工作請用opt.funPageWait等待;
@@ -1748,7 +1695,7 @@ async function coreSingle(width, height, scale, html, opt = {}) {
  * @param {String} html 輸入HTML字串，須為有效字串
  * @param {Object} [opt={}] 輸入設定物件，預設{}
  * @param {String} [opt.mode='single'] 輸入瀏覽器使用模式字串，'single'代表每次呼叫啟閉瀏覽器，'alive'代表常駐瀏覽器供同行程重用，預設'single'
- * @param {String} [opt.executablePath=''] 輸入瀏覽器執行檔路徑字串，可指定本機安裝之Google Chrome(須自行安裝)或Playwright受管之Chromium(以w-playwright之ensureChromium({ kind: 'chromium' })取得，勿用npx playwright install)等(給予時不限作業系統；一律經w-playwright啟動並加入守門參數)，未給則使用套件自帶之免安裝chrome(只支援Windows，經ensureBins取得，快取無檔時自動下載或自鏡像取得)，給予時不取套件自帶之chrome；注意alive模式之常駐瀏覽器由同行程第一次呼叫決定執行檔與modeHeadless，欲切換須先呼叫WHtml2png.close()，預設''
+ * @param {String} [opt.executablePath=''] 輸入瀏覽器執行檔路徑字串，可指定本機安裝之Google Chrome(須自行安裝)或Playwright受管之Chromium(以w-playwright之ensureChromium({ kind: 'chromium' })取得，勿用npx playwright install)等(給予時不限作業系統；一律經w-playwright啟動並加入守門參數)，未給則使用套件自帶之免安裝chrome(只支援Windows，經ensureBins取得，快取無檔時自動下載或自鏡像取得)，給予時不取套件自帶之chrome；給了而非字串即reject('invalid opt.executablePath: must be a string')，未給(undefined、null、空字串)才用自帶之chrome；注意alive模式之常駐瀏覽器由同行程第一次呼叫決定執行檔與modeHeadless，欲切換須先呼叫WHtml2png.close()，預設''
  * @param {Boolean|String} [opt.modeHeadless='new'] 輸入是否無頭，false代表顯示UI，其餘視為無頭，預設'new'
  * @param {Array} [opt.stylesHead=[]] 輸入引用css程式碼網址陣列，預設[]
  * @param {Array} [opt.scriptsHead=[]] 輸入引用js程式碼網址陣列，預設[]
@@ -1757,15 +1704,16 @@ async function coreSingle(width, height, scale, html, opt = {}) {
  * @param {Function} [opt.funGetUrl=null] 輸入轉換goto所使用本機網址(fpHtml)成為url之函數，預設null
  * @param {Function} [opt.funPageWait=null] 輸入前端瀏覽器內偵測等待完成之函數，可用window或document等，回傳true則代表渲染完成可進行截圖，逾時60秒，預設null
  * @param {Boolean} [opt.rejectOnPageError=false] 輸入頁面端發生未捕捉之例外(含未處理之Promise rejection)時是否視為失敗(依retry重試後reject，訊息含頁面錯誤)；為true時，載入後等待頁面完成之結果為限時內未load(onTrace之page-settled為'no-load')者亦視為該次失敗(無從確認頁面錯誤皆已收到)，訊息為'waitPageSettled failed (no-load)'，依retry重試；預設false(維持出圖，未load亦續往下)
- * @param {Integer} [opt.retry=3] 輸入總嘗試次數整數(含第一次)，每次失敗後等待5秒再試，預設3
+ * @param {Integer} [opt.retry=3] 輸入總嘗試次數整數(含第一次)，1至4294967295之整數或其字串，非此者(含Infinity、十六進位字串)改用預設；每次失敗後等待5秒再試；不另設較低之上限，單次時長可用opt.timeout限制，預設3
  * @param {Number} [opt.timeout=null] 輸入單次出圖(每次嘗試)之允許時長毫秒數，有效正數(數字或數字字串)且不超過2147483647，預設null；超過視為該次失敗並依retry重試，訊息開頭為`timeout[Nms] in 步驟`(步驟如waitPageSettled、funPageWait、context.newPage()、page.goto())，可據以判斷卡在哪一步。逾時後先限時5秒關閉該頁面：關得掉代表瀏覽器仍可回應，屬頁面層問題，不重啟瀏覽器，不牽連並發呼叫；尚無頁面(取得瀏覽器或開頁卡住)或關不掉屬瀏覽器層問題，關閉本呼叫所用之瀏覽器(alive為本呼叫所用之常駐瀏覽器，不論是否再重試，下次呼叫即啟動新瀏覽器；其他使用同一常駐瀏覽器之並發呼叫會失敗，由各自之retry接住)，關閉限時10秒，超過則確認該pid仍為本實例啟動之瀏覽器後樹狀強制結束(pid於啟動時經CDP取得，無法確認者不結束並於訊息註明)；funGetUrl卡住等尚未取用瀏覽器之逾時不動瀏覽器。每次嘗試最長約timeout加25秒(5秒關頁面、10秒關閉瀏覽器、5秒結束指令、5秒確認斷線)，整次呼叫最長約此值乘retry再加5秒乘(retry-1)；計時不含取得套件自帶chrome(ensureBins有其自身逾時)與重試前之等待。小數毫秒向上取整。未給或非預期之輸入(非有效正數、超過2147483647、非數字、讀取拋錯)視為未給，不限時，流程與未支援前相同。給了此選項之呼叫所用之常駐瀏覽器，其WHtml2png.close()與閒置自動關閉亦限時並可強制結束(其處置結果不回傳亦不通知)
  * @param {Function} [opt.onTrace=null] 輸入觀察回調函數，格式為(e)=>{}，e為凍結之事件物件{ type, ... }，於內部事件發生當下同步呼叫(供測試與診斷以事件而非等待時間同步)，其拋錯與回傳值皆忽略，預設null；type為'attempt'(開始一次嘗試，含attempt、timeout)、'step'(進入步驟，含attempt、step)、'page-settled'(載入後等待頁面完成之結果，含attempt、result為'settled'已靜止、'no-load'限時內未load或頁面已關閉、'busy'限時內未能靜止、'no-timer'頁面計時器未回應或'error'頁面內等待反覆失敗；後四者不視為失敗，續往下檢查與截圖，惟給了opt.rejectOnPageError為true時'no-load'視為該次失敗)、'timeout'(該次嘗試逾時，含attempt、step、timeout)、'page-close-start'(逾時後開始限時關閉頁面，含attempt)、'page-close'(逾時後關閉頁面之結果，含attempt、closed)、'browser-close-start'(開始限時關閉瀏覽器)、'browser-close'(限時關閉瀏覽器之結果，含closed)、'browser-kill'(強制結束之處置，含result為'killed'、'gone'、'no-pid'、'unverified'、'failed'或'unconfirmed'，及pid)、'cancelled'(已逾時之嘗試於其進行中之步驟成功返回後被放棄，含attempt、step；以錯誤返回者不通知；此事件與逾時之嘗試其後的'step'可能在呼叫已reject之後才通知)、'retry'(失敗後即將等待再試，含attempt、wait)、'context-evict'(alive模式之常駐context超過上限8而逐出最久未用者，含scale與busy，busy為true代表其仍有進行中之呼叫而待其結束才關閉；通知取用新scale而觸發逐出之呼叫)；'browser-kill'的result為'gone'時代表與瀏覽器之連線已斷而未結束行程，單次出圖成功後釋放瀏覽器失敗(如pid不明)不影響回傳圖片，僅經此事件可見
  * @param {Function} [opt.funLog=null] 輸入診斷輸出函數，格式為(label, safe, detail)=>{}，給予時診斷輸出只交給它(不寫console)，label為固定詞彙，safe為安全摘要(step、attempt、errType、errCode)，detail為外部原錯誤(經wsemi遮罩憑證與引號內路徑後之副本)；用於出圖各步驟之失敗(建立context、開頁、設定視窗大小、載入、funPageWait、截圖、關閉頁面、釋放瀏覽器、寫html暫存檔、寫錯誤檔、刪除html暫存檔，label為'w-html2png: &lt;步驟> failed')，reject與錯誤檔皆為固定訊息'&lt;步驟> failed (錯誤類型[ 代碼])'(如'page.screenshot() failed (Error)'、'context.newPage() failed (Error)'、'write html file for funGetUrl failed (Error ENOTDIR)')，代碼僅於原錯誤帶有系統或Node錯誤碼時附上，不含Playwright或Node之原錯誤(使用端之funGetUrl所拋之錯誤與頁面錯誤則保留其訊息並遮罩憑證)；未給時console.warn只輸出label與safe，預設null
  * @param {Boolean} [opt.logDetail=false] 輸入未給opt.funLog時，是否於console以遮罩憑證後之細節(外部原錯誤)取代safe輸出之布林值，須為true才生效，預設false
  * @param {Boolean} [opt.writeError=false] 輸入是否輸出錯誤訊息至檔案布林值，預設false
- * @param {String} [opt.fdHtml='./_convertTemp'] 輸入臨時儲存繪圖用html檔之資料夾位置字串(相對於當前工作路徑)，僅設定opt.funGetUrl時會產生html暫存檔，預設'./_convertTemp'
- * @param {String} [opt.fdErr='./_convertTemp'] 輸入臨時儲存錯誤檔之資料夾位置字串(相對於當前工作路徑)，預設'./_convertTemp'
- * @returns {Promise} 回傳Promise，resolve為回傳base64圖片，reject為錯誤訊息字串(opt.executablePath給了而非既有檔案時為'invalid opt.executablePath: must be an existing file'，不含所給之路徑；寬、高、scale超過尺寸上限時為'invalid &lt;名稱>: must be at most &lt;上限>'；出圖各步驟失敗時為'&lt;步驟> failed (錯誤類型[ 代碼]) in &lt;錨點>'(見opt.funLog)；取不到套件自帶之chrome時為'[錯誤碼] 說明'，錯誤碼如E_OFFLINE_MISSING、E_HASH_MISMATCH，離線缺檔為'[E_OFFLINE_MISSING] '加組名與固定說明，字串不帶路徑與sha256，放置位置請呼叫ensureBins()自其錯誤之err.missing[]取得；啟動瀏覽器失敗時訊息含'[錯誤碼] 說明'，錯誤碼如E_LAUNCH、E_LAUNCH_TIMEOUT、E_LOGON_GUARD)
+ * @param {String} [opt.fdHtml='./_convertTemp'] 輸入臨時儲存繪圖用html檔之資料夾位置字串(相對於當前工作路徑)，僅設定opt.funGetUrl時會產生html暫存檔；給了而非非空白字串(或含NUL字元)即reject(如'invalid opt.fdHtml: must be a non-empty string')，不論本次是否寫入，預設'./_convertTemp'
+ * @param {String} [opt.fdErr='./_convertTemp'] 輸入臨時儲存錯誤檔之資料夾位置字串(相對於當前工作路徑)；給了而非非空白字串(或含NUL字元)即reject，不論本次是否寫入，預設'./_convertTemp'
+ * @param {Boolean} [opt.debug=false] 輸入是否於一般之鍵給了而無效時警告，須為true才生效，預設false
+ * @returns {Promise} 回傳Promise，resolve為回傳base64圖片，reject為錯誤訊息字串(opt.executablePath、fdHtml、fdErr給了而無效時為'invalid opt.&lt;鍵>: must be …'、opt非一般物件時為'invalid opt: must be a readable object'；opt.executablePath給了而非既有檔案時為'invalid opt.executablePath: must be an existing file'，不含所給之路徑；寬、高、scale超過尺寸上限時為'invalid &lt;名稱>: must be at most &lt;上限>'；出圖各步驟失敗時為'&lt;步驟> failed (錯誤類型[ 代碼]) in &lt;錨點>'(見opt.funLog)；取不到套件自帶之chrome時為'[錯誤碼] 說明'，錯誤碼如E_OFFLINE_MISSING、E_HASH_MISMATCH，離線缺檔為'[E_OFFLINE_MISSING] '加組名與固定說明，字串不帶路徑與sha256，放置位置請呼叫ensureBins()自其錯誤之err.missing[]取得；啟動瀏覽器失敗時訊息含'[錯誤碼] 說明'，錯誤碼如E_LAUNCH、E_LAUNCH_TIMEOUT、E_LOGON_GUARD)
  * @example
  *
  * async function testa() {
@@ -1810,20 +1758,20 @@ async function coreSingle(width, height, scale, html, opt = {}) {
 async function WHtml2png(width = 700, height = 400, scale = 3, html = '', opt = {}) {
     // console.log('WHtml2png', width, height, scale, opt)
 
+    //rd, opt之讀取器, 整次呼叫共用(每鍵只取一次)
+    let rd = getOptReader('w-html2png', opt)
+
     //mode
-    let mode = get(opt, 'mode')
-    if (mode !== 'single' &amp;&amp; mode !== 'alive') {
-        mode = 'single'
-    }
+    let mode = rd.enum('mode', 'single', ['single', 'alive'])
 
     //dispatch
     if (mode === 'alive') {
-        return coreAlive(width, height, scale, html, opt)
+        return coreAlive(width, height, scale, html, rd)
             .catch((err) => {
                 return Promise.reject(errToMsg(err))
             })
     }
-    return coreSingle(width, height, scale, html, opt)
+    return coreSingle(width, height, scale, html, rd)
         .catch((err) => {
             return Promise.reject(errToMsg(err))
         })
@@ -1858,7 +1806,7 @@ export default WHtml2png
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Dec 18 2026 18:06:58 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 19 2026 13:30:43 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

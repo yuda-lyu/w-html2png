@@ -69,6 +69,16 @@ describe('unit-render', function() {
         })
     }
 
+    //spec: 規則R1、R24: stylesHead、scriptsHead之網址以屬性值逸出, 瀏覽器解析屬性值後還原原網址(以data url驗, 不需網路)
+    it('stylesHead與scriptsHead之網址含雙引號時於瀏覽器內仍完整載入', async function() {
+        let c = await draw('<div></div>', {
+            stylesHead: ['data:text/css,body::before{content:"q"}'],
+            scriptsHead: ['data:text/javascript,window.__u="a<b"'],
+            execJsPost: paint(`window.__u === ${codes('a<b')} && getComputedStyle(document.body, "::before").content === ${codes('"q"')}`),
+        })
+        assert.strict.equal(c, 'green')
+    })
+
     it('injected library code (lodash.min.js contains "\\$&") works', async function() {
         let code = fs.readFileSync(path.resolve('./node_modules/lodash/lodash.min.js'), 'utf8')
         assert.ok(code.includes('$&'))

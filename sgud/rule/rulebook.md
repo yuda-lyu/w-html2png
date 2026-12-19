@@ -10,7 +10,7 @@
 
 | 檔 | 內容 | 條號或節 |
 |---|---|---|
-| `rulebook_page.md` | 頁面之組成、載入與輸入參數 | R1、R7、R11、R18、R21 |
+| `rulebook_page.md` | 頁面之組成、載入與輸入參數 | R1、R7、R11、R18、R21、R24 |
 | `rulebook_error.md` | 錯誤與診斷出口 | R5、R6、R22、R23 |
 | `rulebook_bins.md` | Chrome 之取得與外部執行檔 | R2、R3、R10、R13、R14、R16 |
 | `rulebook_browser.md` | 瀏覽器之啟動、常駐、逾時與 context | R12、R17、R19、R20 |

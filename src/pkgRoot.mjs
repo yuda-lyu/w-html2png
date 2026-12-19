@@ -1,18 +1,13 @@
-import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { createRequire } from 'module'
+import get from 'lodash-es/get.js'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 
 
 //isOwnRoot, 資料夾是否為本套件根(package.json之name為w-html2png)
 let isOwnRoot = (fd) => {
-    try {
-        let pk = JSON.parse(fs.readFileSync(path.join(fd, 'package.json'), 'utf8'))
-        return pk.name === 'w-html2png'
-    }
-    catch (err) {
-        return false
-    }
+    return get(fsReadJson(path.join(fd, 'package.json')), 'success.name') === 'w-html2png'
 }
 
 

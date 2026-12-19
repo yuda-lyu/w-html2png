@@ -7,8 +7,9 @@
 ### R1 組 html:單次掃描模板,填值不得被二次解讀
 - 程式須長成:組頁面 html 只在 `src/buildHtml.mjs`(單一擁有者);模板只掃一次,替換值以函式回傳(不解讀 `$&`、`$'`、`` $` ``、`$$`),已填入之內容不再被掃描(內容中出現 `{cExecJsPost}` 等字樣不被當佔位字樣)。
 - 盤點:Grep `\.replace\('\{c` 於 `src/` 須 0 筆;Grep `buildHtml` 於 `src/` 只在 `buildHtml.mjs`(定義)與 `WHtml2png.mjs`(唯一呼叫)。
-- 已知限制(文件化,D-9):execJsHead/execJsPost 為 inline `<script>`,內容不得含字面 `</script>`(或 `<!--` 接 `<script`);stylesHead/scriptsHead 網址直接置於屬性,不得含 `"`。
-- 測試:`test/unit-buildHtml.test.mjs`(5 位置 × 12 字樣 = 60 格逐字)、`test/unit-render.test.mjs`(真 Chrome 頁內自檢)。
+- 已知限制(文件化,D-9):execJsHead/execJsPost 為 inline `<script>`,內容不得含字面 `</script>`(或 `<!--` 接 `<script`)。
+- stylesHead/scriptsHead 之網址先照字串化(URL 物件取其網址)再以 wsemi `htmlEncode(v, { onlySymbols: true })` 逸出 `& < > " ' `` ` `` 六字元後置於屬性值(2026-12-19 hp1365 起,原「不得含 `"`」之限制解除;已先行 HTML 逸出之網址會被再次逸出,使用端給原始網址)。
+- 測試:`test/unit-buildHtml.test.mjs`(5 位置 × 12 字樣 = 60 格;網址欄比對逸出後之值)、`test/unit-optRead.test.mjs`(含雙引號與標籤字元之網址不跳出屬性)、`test/unit-render.test.mjs`(真 Chrome 頁內自檢:`html` 與 `execJs*` 逐字;含雙引號之網址於真瀏覽器內還原並載入)。
 
 ### R7 頁面端失敗可被呼叫端得知(D-1:P1)
 - `opt.rejectOnPageError`(預設 false):監聽 `pageerror`,截圖前有錯即視為該次失敗(訊息含全部頁內錯誤),依 `retry` 重試。預設行為不變。檢查之時點須於頁面完成之後(R18),否則晚於 `networkidle` 之頁面錯誤會漏判。
@@ -40,7 +41,7 @@
 - 依據:dspec〈輸入參數之檢測機制〉K2(帶預設值之位置參數視同 opt 鍵)、K3(非預期之輸入 → 預設,不拋錯)。
 - 規則 1(`core` 開頭):`width`、`height` 以 wsemi `isenum(v, { min: 0.5 })` 判定(有限數字或十進位數字字串,含前後空白之字串),不合即取預設(700、400),合者才 `cint`(四捨五入)——取整後恆 ≥ 1;`scale` 以 `isenum(v, { gt: 0 })` 判定,不合取 3,合者 `cdbl`。原「`width is not a number`」「`width <= 0`」等 6 個 reject 移除。`html` 仍須為有效字串(必填,維持 reject)。
 - 有效輸入之輸出不變:原本有效之輸入(正數、數字字串、≥ 0.5 之小數)取整結果與修前相同。
-- 盤點:Grep `isenum\(|cint\(|cdbl\(` 於 `src/WHtml2png.mjs`:`width`、`height`、`scale`、`retry`、`opt.timeout`(R17)。
+- 盤點:Grep `isenum\(|cint\(|cdbl\(` 於 `src/WHtml2png.mjs`:只有 `width`、`height`、`scale`(`retry`、`opt.timeout` 自 2026-12-19 起經 R24 之讀取器)。
 - 已知限制(修前即有,本輪不改;外審 F4):三者皆無上限。極大之有限值(如 `1e21`、`'1e300'`)通過判定,於 `setViewportSize`／`newContext` 由 Playwright 拒絕,reject 字串為其原錯誤經 `errToMsg`(不經 R23 之固定訊息);是否設上限與上限值待裁示(K3 之「非預期之輸入」是否含過大值)。——h2p1105 已依裁示 3c 收尾,見規則 2。
 - 規則 2(尺寸上限;2026-12-12 h2p1105,裁示 3c:實測後定為模組常數、不開放 opt、超過即固定訊息):
   - 程式須長成:`src/WHtml2png.mjs` 模組層常數 `widthMax = 100000`、`heightMax = 65536`、`scaleMax = 1000`、`outEdgeMax = 500000`(輸出圖之寬或高,即 `width*scale`、`height*scale`)、`pixelMax = 100000000`(`width*height*scale^2`);`core` 於規則 1 取整／取預設之後、`html` 檢查之前依此次序檢查,超過即 `Promise.reject('invalid <名稱>: must be at most <常數>')`(名稱依序為 `width`、`height`、`scale`、`width * scale`、`height * scale`、`width * height * scale^2`;dspec V19 格式、V20 不回顯值),不取得、不啟動瀏覽器。等號允許(`≤` 上限可出圖)。
@@ -76,3 +77,32 @@
   - 盤點:Grep `widthMax|heightMax|scaleMax|outEdgeMax|pixelMax` 於 `src/`:常數定義 5 處＋`core` 之檢查 6 處(訊息內引用常數)。
   - 測試:`test/unit-sizeLimit.test.mjs`(42 案:假瀏覽器——上限內 6 組 × 兩模式之 viewport 與 deviceScaleFactor、上限外 8 組〔每一上限逾 1 之最小值或其小數、`1e21`〕× 兩模式之訊息全等且替身未被啟動、取整邊界 `'100000.4'` 可/`'100000.5'` 拒;真 chrome——上限內 6 組 × 兩模式之 IHDR 寬高);修前(以 HEAD 之 src 跑假瀏覽器 30 案,真 chrome 12 案未跑)18 紅 12 綠(綠者為上限內之案,修前即可出圖)。
 - 測試:`test/unit-inputCheck.test.mjs`(single 出圖取 viewport 與 deviceScaleFactor:無效 18 種〔0、負數、0.49 以下之小數、非數字字串、空白、NaN、±Infinity、null、true、物件、陣列、`'0x10'`、`'1e400'`〕→ 700/400;有效 8 種〔0.5→1、1.4→1、1.5→2、數字字串、前後空白、`'1e2'`、119.6→120〕;無效 `scale` 10 種 → 3、有效 4 種;皆未給 → 700/400/3)。
+
+### R24 選項之讀取與給了而無效之處置(2026-12-19 hp1365)
+- 依據:dspec〈輸入參數之檢測機制〉K3(非預期之輸入改用預設)及其例外(寫入目標、執行檔路徑等安全相關之鍵,無效即拒)、V19(訊息格式)、V20(不回顯值)。
+- 程式須長成:
+  - `opt` 之各鍵一律經 wsemi `getOptReader('w-html2png', opt)` 讀取(只讀一般物件之自有屬性、每鍵只取一次);讀取器只在進入點 `WHtml2png` 建立一個,進入點以之讀 `mode`,再整份交給 `core`。不以 `get(opt, …)` 或 `opt.x` 直接讀選項。
+  - 交給 wsemi 共用函數之設定(`getTrace`、`getDiag`)以 `rd.read` 取自有值組新物件交之,不讓其讀呼叫端之 `opt`(dspec〈輸入參數之檢測機制〉§4)。
+  - 安全相關之鍵(`executablePath`、`fdHtml`、`fdErr`)用 `rd.strict`／`rd.strictPath`:給了而無效即 reject,不改用其他值。`undefined`、`null` 視為未給(`executablePath` 之空字串亦同)。
+  - 其餘鍵給了而無效改用預設,`opt.debug === true` 時經 `opt.funLog` 或 `console.warn` 警告一次(同一行程同鍵一次)。
+- 站點全集(給了而無效之處置;「非一般物件」指原型非 `Object.prototype` 亦非 `null` 者):
+
+  | 鍵 | 讀法 | 給了而無效 |
+  |---|---|---|
+  | `mode` | `rd.enum` `['single','alive']` | `'single'` |
+  | `executablePath` | `rd.strict`(字串) | 非字串 reject `invalid opt.executablePath: must be a string`;字串非既有檔案 reject(R22) |
+  | `fdHtml`、`fdErr` | `rd.strictPath`(`nonBlank`) | reject `invalid opt.<鍵>: must be a non-empty string`／`non-blank string`／`must not contain a NUL character`(不論本次是否寫入) |
+  | `modeHeadless` | `rd.enum` `[true,false,'new','shell']` | `'new'` |
+  | `stylesHead`、`scriptsHead` | `rd`(陣列;只有一個元素而該元素依 wsemi `isearr` 無效者亦屬無效) | `[]` |
+  | `execJsHead`、`execJsPost` | `rd`(字串或陣列;陣列同上) | `[]` |
+  | `funGetUrl`、`funPageWait` | `rd`(函數) | `null`(不用) |
+  | `rejectOnPageError`、`writeError` | `rd`(布林) | `false` |
+  | `retry` | `rd.int` `{ use: 'count', min: 1 }`(1~4294967295) | `3` |
+  | `timeout` | `rd.num` `{ use: 'positive', max: 2147483647 }` 後向上取整 | `null`(不限時) |
+  | `onTrace`、`funLog`、`logDetail` | `rd.read` 取自有值 → wsemi `getTrace`、`getDiag` | 不採用(不另警告) |
+  | `debug` | `getOptReader` 自讀 | 須為 `true` 才生效 |
+
+  `width`、`height`、`scale`、`html` 為位置參數,依 R21。非一般物件之 `opt`:寬鬆之鍵視為未給,讀安全相關之鍵時 reject `invalid opt: must be a readable object`。
+- `retry` 不另設較低之上限:只由使用端程式給定(伺服端之請求不得帶 `retry`)、長重試為合法用法、單次時長以 `opt.timeout` 限制;加上限會把合法整數靜默換成 3。
+- 盤點(於 `src/WHtml2png.mjs`):Grep `get\(opt` 須 0 筆;Grep `rd(\.\w+)?\('` 15 列(含 `rd.read` 2 列與進入點之 `mode` 1 列);Grep `getOptReader\(` 1 筆(進入點);Grep `readJs\('` 2 筆(`execJsHead`、`execJsPost`);Grep `\.enum\('mode'` 1 筆(進入點之 `mode`);Grep `rd\.strict(Path)?\('` 3 筆(`executablePath`、`fdHtml`、`fdErr`),新增寫入目標或執行檔路徑之鍵須用此系。
+- 測試:`test/unit-optRead.test.mjs`(`retry` 以嘗試次數斷言、假時鐘;三個安全鍵之無效值 reject 且未啟動;各一般鍵之警告;單一無效元素之陣列;原型上之鍵不採用;`mode`、`debug` 各讀一次;預設資料夾;字串型 `execJs*`;常駐模式之寬高與閒置關閉;連結形式之 `executablePath` 與 html 暫存檔)。`test/unit-timeoutFake.test.mjs`(pid 範圍、結束指令限時)。`test/unit-bundledChrome.test.mjs`(組內 `chrome.exe` 非恰一個之訊息、缺檔訊息列各組名;假套件根)。

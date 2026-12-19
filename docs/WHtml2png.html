@@ -85,12 +85,14 @@ alive模式依scale(deviceScaleFactor)常駐context, 每個常駐瀏覽器至多
 首次調用時下載(約200MB, 或自鏡像W_BIN_MIRROR取得)portable.zip之8個分割, 組合、解出portable/App/Chrome-bin/後逐檔以bin/manifest.json之SHA-256與大小校驗, 整組放入快取(預設本套件根目錄之bin-cache/&lt;組識別&gt;/, 與當前工作路徑無關),
 之後自快取取得(每行程首次亦校驗, 一檔不符即整組重取); 安裝套件時不下載; 環境變數W_BIN_CACHE、W_BIN_MIRROR、W_BIN_OFFLINE見README〈外部執行檔〉;
 取得chrome永不寫入當前工作路徑(僅opt.fdHtml/opt.fdErr之預設為當前工作路徑下之./_convertTemp)</p>
+<p>opt各鍵之無效值處置(規則R24): opt只讀一般物件(原型為Object.prototype或null)之自有屬性; 一般之鍵給了而不屬其種類者視為未給、改用預設(opt.debug為true時警告一次, 有opt.funLog者交之, 否則console.warn);
+executablePath、fdHtml、fdErr屬執行檔路徑與寫入目標, 給了而無效即reject, 不改用其他值; opt非一般物件時讀此三鍵即reject'invalid opt: must be a readable object'</p>
 <p>瀏覽器一律經自有套件w-playwright啟動(不直接依賴playwright/playwright-core; 安裝本套件即帶入w-playwright與其精確釘版之playwright-core):
 每次啟動之命令列恰一個--disable-features(Playwright預設清單＋AutofillAiWalletPrivatePasses), 因Windows上Chromium 153起每啟動一次即以錯誤密碼替目前使用者登入一次(10分鐘10次即鎖帳號), 停用該功能即不發生, 且Chromium對多個--disable-features只取最後一個;
 環境變數PWDEBUG(inspector模式)、SELENIUM_REMOTE_URL不支援(啟動即失敗), 啟動失敗時reject之字串為'[錯誤碼] 說明'(錯誤碼如E_LAUNCH、E_LAUNCH_TIMEOUT、E_LOGON_GUARD、E_ENV、E_PW_VERSION, 由w-playwright定義)</p>
 <p>頁面模板預先載入lodash(全域_)與wsemi(全域w), 皆由本套件相依之本機檔案供應(不需網路), 可於execJsHead、execJsPost使用</p>
 <p>內容皆逐字插入頁面(含$&amp;、$'、$$等字樣): html置於div#pl內; execJsHead與execJsPost以inline之script插入, 內容不得含字面</script>(需要時寫成&lt;/script&gt;);
-stylesHead與scriptsHead之網址置於屬性內, 不得含雙引號;
+stylesHead與scriptsHead之網址以屬性值逸出(&amp;&lt;&gt;&quot;'`)後插入, 請給原始網址(勿先行HTML逸出);
 未給opt.funGetUrl時以setContent載入(about:blank), html內之本機檔案(file://)與相對路徑資源不會載入, 請改用data url或給opt.funGetUrl</p>
 <p>載入後一律等待頁面確實完成才檢查頁面錯誤、執行opt.funPageWait與截圖: 先等load(同步腳本與load事件處理皆已執行), 再等靜止窗(自load與最後一次網路活動起500毫秒內無請求且進行中之請求皆已結束, 以頁面自身之計時器等待, 故load前所設且延遲不超過500毫秒之計時器必已執行); 窗外之非同步工作請用opt.funPageWait等待;
 等待上限60秒, 未達成不視為失敗而續往下(給了opt.rejectOnPageError為true而限時內未load者除外, 見該選項)</p>
@@ -101,7 +103,7 @@ stylesHead與scriptsHead之網址置於屬性內, 不得含雙引號;
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WHtml2png.mjs.html">WHtml2png.mjs</a>, <a href="WHtml2png.mjs.html#line1763">line 1763</a>
+        <a href="WHtml2png.mjs.html">WHtml2png.mjs</a>, <a href="WHtml2png.mjs.html#line1711">line 1711</a>
     </li></ul></dd>
     
 
@@ -510,7 +512,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入瀏覽器執行檔路徑字串，可指定本機安裝之Google Chrome(須自行安裝)或Playwright受管之Chromium(以w-playwright之ensureChromium({ kind: 'chromium' })取得，勿用npx playwright install)等(給予時不限作業系統；一律經w-playwright啟動並加入守門參數)，未給則使用套件自帶之免安裝chrome(只支援Windows，經ensureBins取得，快取無檔時自動下載或自鏡像取得)，給予時不取套件自帶之chrome；注意alive模式之常駐瀏覽器由同行程第一次呼叫決定執行檔與modeHeadless，欲切換須先呼叫WHtml2png.close()，預設''</p></td>
+            <td class="description last"><p>輸入瀏覽器執行檔路徑字串，可指定本機安裝之Google Chrome(須自行安裝)或Playwright受管之Chromium(以w-playwright之ensureChromium({ kind: 'chromium' })取得，勿用npx playwright install)等(給予時不限作業系統；一律經w-playwright啟動並加入守門參數)，未給則使用套件自帶之免安裝chrome(只支援Windows，經ensureBins取得，快取無檔時自動下載或自鏡像取得)，給予時不取套件自帶之chrome；給了而非字串即reject('invalid opt.executablePath: must be a string')，未給(undefined、null、空字串)才用自帶之chrome；注意alive模式之常駐瀏覽器由同行程第一次呼叫決定執行檔與modeHeadless，欲切換須先呼叫WHtml2png.close()，預設''</p></td>
         </tr>
 
     
@@ -879,7 +881,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入總嘗試次數整數(含第一次)，每次失敗後等待5秒再試，預設3</p></td>
+            <td class="description last"><p>輸入總嘗試次數整數(含第一次)，1至4294967295之整數或其字串，非此者(含Infinity、十六進位字串)改用預設；每次失敗後等待5秒再試；不另設較低之上限，單次時長可用opt.timeout限制，預設3</p></td>
         </tr>
 
     
@@ -1119,7 +1121,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入臨時儲存繪圖用html檔之資料夾位置字串(相對於當前工作路徑)，僅設定opt.funGetUrl時會產生html暫存檔，預設'./_convertTemp'</p></td>
+            <td class="description last"><p>輸入臨時儲存繪圖用html檔之資料夾位置字串(相對於當前工作路徑)，僅設定opt.funGetUrl時會產生html暫存檔；給了而非非空白字串(或含NUL字元)即reject(如'invalid opt.fdHtml: must be a non-empty string')，不論本次是否寫入，預設'./_convertTemp'</p></td>
         </tr>
 
     
@@ -1159,7 +1161,47 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入臨時儲存錯誤檔之資料夾位置字串(相對於當前工作路徑)，預設'./_convertTemp'</p></td>
+            <td class="description last"><p>輸入臨時儲存錯誤檔之資料夾位置字串(相對於當前工作路徑)；給了而非非空白字串(或含NUL字元)即reject，不論本次是否寫入，預設'./_convertTemp'</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>debug</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入是否於一般之鍵給了而無效時警告，須為true才生效，預設false</p></td>
         </tr>
 
     
@@ -1192,7 +1234,7 @@ testa()
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve為回傳base64圖片，reject為錯誤訊息字串(opt.executablePath給了而非既有檔案時為'invalid opt.executablePath: must be an existing file'，不含所給之路徑；寬、高、scale超過尺寸上限時為'invalid &lt;名稱&gt;: must be at most &lt;上限&gt;'；出圖各步驟失敗時為'&lt;步驟&gt; failed (錯誤類型[ 代碼]) in &lt;錨點&gt;'(見opt.funLog)；取不到套件自帶之chrome時為'[錯誤碼] 說明'，錯誤碼如E_OFFLINE_MISSING、E_HASH_MISMATCH，離線缺檔為'[E_OFFLINE_MISSING] '加組名與固定說明，字串不帶路徑與sha256，放置位置請呼叫ensureBins()自其錯誤之err.missing[]取得；啟動瀏覽器失敗時訊息含'[錯誤碼] 說明'，錯誤碼如E_LAUNCH、E_LAUNCH_TIMEOUT、E_LOGON_GUARD)</p>
+    <p>回傳Promise，resolve為回傳base64圖片，reject為錯誤訊息字串(opt.executablePath、fdHtml、fdErr給了而無效時為'invalid opt.&lt;鍵&gt;: must be …'、opt非一般物件時為'invalid opt: must be a readable object'；opt.executablePath給了而非既有檔案時為'invalid opt.executablePath: must be an existing file'，不含所給之路徑；寬、高、scale超過尺寸上限時為'invalid &lt;名稱&gt;: must be at most &lt;上限&gt;'；出圖各步驟失敗時為'&lt;步驟&gt; failed (錯誤類型[ 代碼]) in &lt;錨點&gt;'(見opt.funLog)；取不到套件自帶之chrome時為'[錯誤碼] 說明'，錯誤碼如E_OFFLINE_MISSING、E_HASH_MISMATCH，離線缺檔為'[E_OFFLINE_MISSING] '加組名與固定說明，字串不帶路徑與sha256，放置位置請呼叫ensureBins()自其錯誤之err.missing[]取得；啟動瀏覽器失敗時訊息含'[錯誤碼] 說明'，錯誤碼如E_LAUNCH、E_LAUNCH_TIMEOUT、E_LOGON_GUARD)</p>
 </div>
 
 
@@ -1251,7 +1293,7 @@ testa()
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Dec 18 2026 18:06:59 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 19 2026 13:30:43 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

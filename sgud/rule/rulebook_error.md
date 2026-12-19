@@ -18,8 +18,8 @@
 
 ### R22 `opt.executablePath` 無效之訊息不回顯輸入值(2026-12-12 h2p1079)
 - 依據:dspec〈輸入參數之檢測機制〉V19(`invalid <名稱>: must be <描述>`)、V20(不回顯值)。
-- 規則:給了而非既有檔案(不存在、為資料夾)時 reject 固定字串 `invalid opt.executablePath: must be an existing file`,不含所給之路徑,且不啟動瀏覽器。
-- 盤點:Grep `invalid opt\.executablePath` 於 `src/` 1 筆;Grep `\$\{executablePath\}` 於 `src/` 須 0 筆。
+- 規則:給了而非既有檔案(不存在、為資料夾)時 reject 固定字串 `invalid opt.executablePath: must be an existing file`,不含所給之路徑,且不啟動瀏覽器。給了而非字串者於更早之 `rd.strict` 以 `invalid opt.executablePath: must be a string` 拒絕(R24,2026-12-19 起;原靜默改用自帶瀏覽器)。
+- 盤點:Grep `invalid opt\.executablePath` 於 `src/` 3 筆(`WHtml2png.mjs` 之固定字串 1 筆、JSDoc 2 筆;「must be a string」之字串由 wsemi 組出,只見於 JSDoc);Grep `\$\{executablePath\}` 於 `src/` 須 0 筆。
 - 測試:`test/unit-inputCheck.test.mjs`(不存在／資料夾兩案,訊息全等且不含路徑內之標記字串、替身未被呼叫)、`test/api-ensureBins.test.mjs`(給 `executablePath` 不取組之案)、`test/unit-errors.test.mjs`(訊息含 `invalid opt.executablePath`)。
 
 ### R23 截圖失敗之診斷出口:固定訊息 reject,原錯誤只交 `opt.funLog`(2026-12-12 h2p1079)

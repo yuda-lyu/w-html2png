@@ -10,7 +10,7 @@
 - 套件根之推導只在 `src/pkgRoot.mjs`(單一擁有者),`ensureBins.mjs`(清單與預設快取之基準)與函式庫供應(`libRoutes.mjs`)共用。
 - 頂層不得宣告 `__filename`/`__dirname`(R4)。
 - 盤點:Grep `path\.resolve\(\s*['"]|process\.cwd\(` 於 `src/` 須 0 筆;Grep `W_HTML2PNG_|chrome/portable|autoDownloadFiles|@deprecated` 於 `src/` 須 0 筆。`WHtml2png.mjs` 之 fdHtml/fdErr 預設 `./_convertTemp`(使用者工作輸出,場景 A)為刻意。
-- 測試:`test/api-ensureBins.test.mjs`(describe〈WHtml2png gets chrome through ensureBins〉:攔截全域 fetch,並以 w-playwright 之 `setBrowserTypeForTest` 包裝其 BrowserType〔記錄後 `next()` 真啟動,R19〕,斷言未給 executablePath 時所啟動者為組內 chrome.exe、給了則不取組、取不到時之字串)、`test/unit-binManifest.test.mjs`(src 不含舊位置／舊環境變數／自寫下載)。
+- 測試:`test/api-ensureBins.test.mjs`(describe〈WHtml2png gets chrome through ensureBins〉:攔截全域 fetch,並以 w-playwright 之 `setBrowserTypeForTest` 包裝其 BrowserType〔記錄後 `next()` 真啟動,R19〕,斷言未給 executablePath 時所啟動者為組內 chrome.exe、給了則不取組、取不到時之字串)、`test/unit-binManifest.test.mjs`(src 不含舊位置／舊環境變數／自寫下載)、`test/unit-bundledChrome.test.mjs`(假套件根:組內 `chrome.exe` 非恰一個之 `E_MANIFEST`;缺檔訊息列各缺檔組名)。
 
 ### R3 首次下載跨行程安全(2026-10-29 廢止)
 - 自寫之鎖檔、隔離夾、完成標記、負快取已隨 `src/downloadFiles.mjs`、`src/fileLock.mjs` 移除;下載、校驗、併發與跨行程安全由 wsemi `fsEnsureBins`(暫存夾＋逐檔校驗＋整組原子更名)負責,見 R16。舊規則全文見 git 歷史(提交 bf41fac 之本檔)。

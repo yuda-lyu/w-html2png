@@ -1,4 +1,5 @@
 import each from 'lodash-es/each.js'
+import htmlEncode from 'wsemi/src/htmlEncode.mjs'
 
 
 //tpl, 頁面模板, 佔位字樣{cXxx}由buildHtml單次掃描填入
@@ -41,7 +42,8 @@ let tpl = `
  *
  * 模板只掃描一次，替換值以函式回傳，故內容中之`$&`、`$'`、`` $` ``、`$$`不會被當成特殊樣式，已填入之內容亦不會再被掃描(內容含`{cExecJsPost}`等字樣時逐字保留)
  *
- * 限制：execJsHead與execJsPost以inline之script插入，內容不得含字面`</script>`(或`<!--`接`<script`)；stylesHead與scriptsHead之網址置於屬性內，不得含`"`
+ * 限制：execJsHead與execJsPost以inline之script插入，內容不得含字面`</script>`(或`<!--`接`<script`)
+ * stylesHead與scriptsHead之網址以屬性值逸出(&<>"'`)後插入，請給原始網址(勿先行HTML逸出)
  *
  * @param {Object} [opt={}] 輸入設定物件
  * @param {String} [opt.html=''] 輸入html字串，置於div#pl內
@@ -53,16 +55,19 @@ let tpl = `
  */
 function buildHtml({ html = '', stylesHead = [], scriptsHead = [], execJsHead = [], execJsPost = [] } = {}) {
 
+    //attr, 網址置於屬性值內: 先照字串化(如URL物件取其網址)再逸出&<>"'`, 瀏覽器解析屬性值後還原為原網址
+    let attr = (v) => htmlEncode(`${v}`, { onlySymbols: true })
+
     //cStylesHead
     let cStylesHead = ''
     each(stylesHead, (v) => {
-        cStylesHead += `<link href="${v}" rel="stylesheet" />`
+        cStylesHead += `<link href="${attr(v)}" rel="stylesheet" />`
     })
 
     //cScriptsHead
     let cScriptsHead = ''
     each(scriptsHead, (v) => {
-        cScriptsHead += `<script src="${v}"></script>\n`
+        cScriptsHead += `<script src="${attr(v)}"></script>\n`
     })
 
     //cExecJsHead

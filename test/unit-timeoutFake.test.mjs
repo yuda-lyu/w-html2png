@@ -1,4 +1,6 @@
 import './tools/fetchBlock.mjs'
+import cp from 'child_process'
+import { EventEmitter } from 'events'
 import fs from 'fs'
 import path from 'path'
 import assert from 'assert'
@@ -385,6 +387,58 @@ describe('unit-timeoutFake', function() {
             let r = await pm
             assert.strict.equal(r.e, 'timeout[2000ms] in funPageWait (browser not killed, pid unknown)')
             assert.strict.equal(b.listenerCount('disconnected'), n0) //R17第6點: 逾時後亦移除所掛之監聽
+        })
+
+        for (let pid of [0, -1, 2147483648]) {
+            it(`single: CDP回報之pid為${pid}時視為未取得, 不下結束指令`, async function() {
+                //spec: R17: 強制結束之pid須為1至2147483647之整數, 否則視為未取得(不殺)
+                env.cfg.close = 'hang'
+                env.cfg.pid = pid
+                let tr = makeTracer()
+                let pm = settle(call({ mode: 'single', retry: 1, timeout: 2000, funPageWait: mkFn('gate'), onTrace: tr.onTrace }))
+                await tr.wait('step', (e) => e.step === 'funPageWait')
+                await tick(2000)
+                await tr.wait('browser-close-start')
+                await flush()
+                await tick(10000)
+                let k = await tr.wait('browser-kill')
+                assert.strict.equal(k.result, 'no-pid')
+                assert.strict.equal(k.pid, null)
+                let r = await pm
+                assert.strict.equal(r.e, 'timeout[2000ms] in funPageWait (browser not killed, pid unknown)')
+            })
+        }
+
+        it('single: 結束指令卡住時限時5秒後視為失敗(瀏覽器仍連線者結果為failed)', async function() {
+            //spec: R17: 結束指令以5秒為限, 逾時或失敗而瀏覽器仍連線者, 不得視為已結束
+            env.cfg.close = 'hang'
+            env.cfg.pid = 2147483647 //不存在之pid(Windows之pid為4之倍數, Linux之pid上限4194304): 即使下列替身未生效, 亦不結束任何行程
+            let tr = makeTracer()
+            let pm = settle(call({ mode: 'single', retry: 1, timeout: 2000, funPageWait: mkFn('gate'), onTrace: tr.onTrace }))
+            await tr.wait('step', (e) => e.step === 'funPageWait')
+            let spawned = []
+            let spawn0 = cp.spawn
+            cp.spawn = (cmd) => { //卡住之結束指令(Windows為taskkill): 永不結束
+                spawned.push(cmd)
+                let child = new EventEmitter()
+                child.stderr = new EventEmitter()
+                child.kill = () => {}
+                return child
+            }
+            try {
+                await tick(2000)
+                await tr.wait('browser-close-start')
+                await flush()
+                await tick(10000)
+                assert.strict.equal(spawned.length, 1)
+                await tick(5000)
+            }
+            finally {
+                cp.spawn = spawn0
+            }
+            assert.strict.deepStrictEqual(tr.of('browser-kill').map((e) => e.result), ['failed'])
+            let r = await pm
+            assert.strict.equal(r.e, 'timeout[2000ms] in funPageWait (browser kill failed)')
         })
 
         it('alive: 未取得pid(CDP無回應)時不殺, 並於訊息寫明', async function() {

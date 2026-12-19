@@ -403,7 +403,8 @@ class FakePage {
         }
     }
 
-    async setContent() {
+    async setContent(h) {
+        this.html = h //供測試斷言注入之頁面內容
         this.b.calls.setContent++
         this.record('setContent')
         if (this.b.cfg.nav === 'gate') {

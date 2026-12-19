@@ -2,7 +2,12 @@ import assert from 'assert'
 import buildHtml from '../src/buildHtml.mjs'
 
 
-//規則R1: 頁面html由模板單次掃描填入, 5個填值位置 × 12種字樣 = 60格皆逐字; 模板結構與修正前相同(既有基準圖之前提)
+//規則R1: 頁面html由模板單次掃描填入, 5個填值位置 × 12種字樣 = 60格; html與execJs*逐字填入, stylesHead與scriptsHead之網址以屬性值逸出(& < > " ' ` 六字元轉十六進位實體, 其餘逐字)後填入; 模板結構與修正前相同(既有基準圖之前提)
+
+//encAttr, 屬性值逸出之期望(規格: 六個HTML特殊字元轉&#xHH;); 不沿用被測端之函數, 獨立寫出
+function encAttr(v) {
+    return v.replace(/[&<>"'`]/g, (c) => `&#x${c.charCodeAt(0).toString(16).toUpperCase()};`)
+}
 
 //tplSpec, 頁面模板(規格: 與1.0.53之模板逐字相同)
 let tplSpec = `
@@ -42,8 +47,8 @@ let tplSpec = `
 function expectHtml({ html = '', stylesHead = [], scriptsHead = [], execJsHead = [], execJsPost = [] }) {
     let vals = {
         '{cHtml}': html,
-        '{cStylesHead}': stylesHead.map((v) => `<link href="${v}" rel="stylesheet" />`).join(''),
-        '{cScriptsHead}': scriptsHead.map((v) => `<script src="${v}"></script>\n`).join(''),
+        '{cStylesHead}': stylesHead.map((v) => `<link href="${encAttr(v)}" rel="stylesheet" />`).join(''),
+        '{cScriptsHead}': scriptsHead.map((v) => `<script src="${encAttr(v)}"></script>\n`).join(''),
         '{cExecJsHead}': execJsHead.map((v) => `<script>${v}</script>\n\n`).join(''),
         '{cExecJsPost}': execJsPost.map((v) => `<script>${v}</script>\n\n`).join(''),
     }
@@ -64,7 +69,7 @@ describe('unit-buildHtml', function() {
 
     for (let slot of slots) {
         for (let tok of tokens) {
-            it(`slot ${slot} with ${tok} is filled verbatim`, function() {
+            it(`slot ${slot} with ${tok} is filled ${slot === 'stylesHead' || slot === 'scriptsHead' ? 'escaped' : 'verbatim'}`, function() {
                 let payload = slot === 'html'
                     ? `<p>A${tok}B</p>`
                     : slot === 'stylesHead'
@@ -78,7 +83,7 @@ describe('unit-buildHtml', function() {
                 }
                 let r = buildHtml(o)
                 assert.strict.equal(r, expectHtml(o))
-                assert.ok(r.includes(payload))
+                assert.ok(r.includes(slot === 'stylesHead' || slot === 'scriptsHead' ? encAttr(payload) : payload))
             })
         }
     }
