@@ -1,6 +1,8 @@
 import './tools/fetchBlock.mjs'
 import fs from 'fs'
 import path from 'path'
+import v8 from 'v8'
+import vm from 'vm'
 import assert from 'assert'
 import WHtml2png from '../src/WHtml2png.mjs'
 import { installFake, makeTracer } from './tools/fakeChromium.mjs'
@@ -223,7 +225,7 @@ describe('unit-ctxLimit', function() {
         assert.strict.deepStrictEqual([...new Set(got)], []) //R20: 關閉被逐出者之失敗皆忽略
     })
 
-    it('context建立失敗: 該呼叫以建立之錯誤結束, 快取不留失敗之項, 下一次呼叫於同一瀏覽器重新建立並成功', async function() {
+    it('context建立失敗: 該呼叫以建立之錯誤結束, 該瀏覽器作廢, 下一次呼叫於新瀏覽器建立並成功', async function() {
         env.cfg.newContext = 'reject1'
         let logs = []
         let r1 = await settle(call(scales[0], { retry: 1, funLog: (label, safe, detail) => logs.push({ label, safe, detail }) }))
@@ -232,10 +234,51 @@ describe('unit-ctxLimit', function() {
         assert.strict.equal(logs.length, 1) //R23: 原錯誤只交診斷出口
         assert.strict.equal(logs[0].label, 'w-html2png: browser.newContext() failed')
         assert.strict.equal(String(logs[0].detail && logs[0].detail.message).includes('fake newContext failed'), true) //回報建立失敗之原因(經診斷出口)
+        env.cfg.newContext = 'ok' //其後新啟動之瀏覽器正常建立(各瀏覽器於建立時複製cfg)
         let r2 = await settle(call(scales[0]))
-        assert.strict.equal(r2.ok, true, r2.e) //R20: 建立失敗不留快取, 下次呼叫可重試建立
-        assert.strict.equal(env.launches.length, 1) //前提: 同一常駐瀏覽器(未重試即不自癒)
-        assert.strict.equal(env.launches[0].calls.newContext, 2)
+        assert.strict.equal(r2.ok, true, r2.e)
+        assert.strict.equal(env.launches.length, 2) //R12: 瀏覽器層錯誤, 不論是否再重試皆作廢, 其後之呼叫不取用之
+        assert.strict.deepStrictEqual(env.launches.map((b) => b.calls.newContext), [1, 1])
+        assert.strict.equal(env.launches[0].isConnected(), false)
+    })
+
+    it('context建立失敗時, 快取不留失敗之項: 尚在取得同一瀏覽器之另一呼叫重新建立並成功', async function() {
+        //spec: 規則R20第3點、R12: 作廢不中斷使用中之其他呼叫
+        env.cfg.newContext = 'reject1'
+        env.cfg.cdp = 'gate'
+        let pmA = settle(call(scales[0], { retry: 1, timeout: 60000 }))
+        let b = await env.waitLaunch(1, pmA)
+        await b.onCdp.pm //前提: A等待pid中, 尚未建立context
+        let rB = await settle(call(scales[0], { retry: 1 }))
+        assert.strict.equal(rB.e, 'browser.newContext() failed (Error) in strategy.acquire\n')
+        b.gates.cdp.resolve()
+        let rA = await pmA
+        assert.strict.equal(rA.ok, true, rA.e)
+        assert.strict.equal(env.launches.length, 1)
+        assert.strict.equal(b.calls.newContext, 2)
+    })
+
+    //spec: R12第3點: 已作廢者只登記至關閉完成為止, 其後不再保留該瀏覽器(長駐行程不因反覆之瀏覽器層錯誤而累積)
+    it('作廢之瀏覽器關閉完成後不再被保留', async function() {
+        v8.setFlagsFromString('--expose-gc')
+        let gc = vm.runInNewContext('gc')
+        let refs = []
+        let failOnce = async () => { //獨立函數, 使其區域變數於返回後不再持有瀏覽器
+            env.cfg.newPage = 'fail'
+            env.cfg.pid = null //不起空轉子行程(其exit監聽會持有假瀏覽器至收尾)
+            let r = await settle(call(1))
+            assert.strict.equal(r.ok, false)
+            let b = env.launches[0]
+            await b.onClose.pm
+            refs.push(new WeakRef(b))
+            env.launches.length = 0 //替身自己之登記
+        }
+        await failOnce()
+        for (let i = 0; i < 20 && refs[0].deref() !== undefined; i++) {
+            await new Promise((resolve) => setImmediate(resolve)) //WeakRef取用過者於本輪事件結束前不回收
+            gc()
+        }
+        assert.strict.equal(refs[0].deref(), undefined)
     })
 
     it('context建立失敗且retry>1: 屬瀏覽器層錯誤, 重試前關閉本世代, 重試於新世代成功', async function() {

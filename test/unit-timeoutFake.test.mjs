@@ -243,6 +243,24 @@ describe('unit-timeoutFake', function() {
             assert.strict.equal(env.launches[0].calls.close, 1) //逾時處置與exec收尾共用同一次關閉
         })
 
+        for (let [name, fail] of [['出圖後', null], ['掛事件失敗而於收尾補關後', { on: true }]]) {
+            it(`single: ${name}頁面已關閉而於release()逾時: 不重複關閉頁面`, async function() {
+                //spec: 規則R17: 頁面關閉成功即登記, 逾時處置不再關閉同一頁面
+                Object.assign(env.cfg, { pid: null, close: 'hang', fail })
+                let tr = makeTracer()
+                let pm = settle(call({ mode: 'single', retry: 1, timeout: 1500, funLog: () => {}, onTrace: tr.onTrace }))
+                await tr.wait('browser-close-start') //限時關閉之計時器已建立
+                await tick(1500)
+                await tr.wait('timeout')
+                await tick(8500)
+                let r = await pm
+                assert.strict.equal(r.e, 'timeout[1500ms] in release() (browser not killed, pid unknown)')
+                assert.strict.equal(env.launches[0].calls.pageClose, 1)
+                assert.strict.equal(tr.of('page-close-start').length, 0)
+                assert.strict.equal(tr.of('page-close').length, 0)
+            })
+        }
+
         it('alive: 逾時後被放棄之嘗試於其頁內等待結束後自行收尾, 錯誤檔為逾時訊息(writeError)', async function() {
             let tr = makeTracer()
             let pm = settle(call({ retry: 1, timeout: 2000, funPageWait: mkFn('hang'), writeError: true, onTrace: tr.onTrace }))
@@ -498,6 +516,7 @@ describe('unit-timeoutFake', function() {
             env.launchGate.resolve() //啟動完成
             await b.onClose.pm //被要求關閉
             assert.strict.equal(b.calls.close, 1)
+            assert.strict.equal((await tr.wait('browser-close')).closed, true) //背景之處置亦經onTrace通知
             env.cfg.launch = 'ok'
             let r2 = await settle(call({ retry: 1, timeout: 3000 }))
             assert.strict.equal(r2.ok, true, r2.e)
@@ -722,7 +741,12 @@ describe('unit-timeoutFake', function() {
             let r = await pm
             assert.strict.equal(r.e, 'timeout[1000ms] in strategy.acquire (browser will be closed after launch)')
             let b = env.launches[0]
+            b.cfg.cdp = 'gate'
             env.launchGate.resolve() //啟動完成: 背景先取pid再關閉
+            await b.onCdp.pm
+            await flush()
+            assert.strict.equal(b.calls.close, 0) //取得pid前不關閉(關閉後即無從取得)
+            b.gates.cdp.resolve()
             await b.onClose.pm
             await flush()
             await tick(10000)

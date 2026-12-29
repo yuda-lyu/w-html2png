@@ -1,6 +1,6 @@
 {
   "name": "w-html2png",
-  "version": "1.0.135",
+  "version": "1.0.136",
   "description": "以無頭Chromium把HTML字串渲染成png圖片之工具",
   "main": "dist/w-html2png.umd.js",
   "dependencies": {
@@ -9,7 +9,7 @@
     "wsemi": "^1.9.129"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.45"
+    "w-package-tools": "^1.1.46"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",

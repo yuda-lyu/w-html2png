@@ -5,7 +5,6 @@ import get from 'lodash-es/get.js'
 import each from 'lodash-es/each.js'
 import size from 'lodash-es/size.js'
 import isarr from 'wsemi/src/isarr.mjs'
-import isearr from 'wsemi/src/isearr.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
@@ -18,6 +17,8 @@ import cint from 'wsemi/src/cint.mjs'
 import genErr from 'wsemi/src/genErr.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
+import fsCreateFile from 'wsemi/src/fsCreateFile.mjs'
+import fsWriteText from 'wsemi/src/fsWriteText.mjs'
 import genID from 'wsemi/src/genID.mjs'
 import now2strp from 'wsemi/src/now2strp.mjs'
 import delay from 'wsemi/src/delay.mjs'
@@ -75,6 +76,33 @@ let outEdgeMax = 500000
 let pixelMax = 100000000
 
 
+//timeRetry, 每次嘗試失敗後至再試之等待(ms)
+let timeRetry = 5 * 1000
+
+
+//optKeys, opt之全部鍵(debug另由getOptReader讀), 於進入點依序一次讀完(快照, 規則R24): 其後呼叫端改寫、刪除或加上之鍵不影響進行中之呼叫; 診斷用之funLog排在最後(dspec〈輸入參數之檢測機制〉V11)
+let optKeys = [
+    'mode',
+    'executablePath',
+    'fdHtml',
+    'fdErr',
+    'modeHeadless',
+    'stylesHead',
+    'scriptsHead',
+    'execJsHead',
+    'execJsPost',
+    'funGetUrl',
+    'funPageWait',
+    'rejectOnPageError',
+    'retry',
+    'timeout',
+    'onTrace',
+    'logDetail',
+    'writeError',
+    'funLog',
+]
+
+
 //fixedSet, 本套件自身以固定詞彙組成之錯誤(不含外來值), exec據以原樣轉回而不再改寫(規則R23); 以WeakSet登記, 判定時不讀錯誤物件之屬性
 let fixedSet = new WeakSet()
 
@@ -108,7 +136,10 @@ let isObj = (v) => {
 //常駐瀏覽器狀態(模組層單例), 供alive模式使用
 //gen為現行世代{ id, pmBrowser, ctxs, browser, guarded, pmPid, pid }: pmBrowser為launchBrowser之Promise, browser為其解決後之瀏覽器(啟動中為undefined), ctxs為以deviceScaleFactor為key之context快取(Map, 依最近使用排序, 至多ctxMax項, 見getContext);
 //guarded為曾有呼叫給opt.timeout(才限時關閉並可強制結束), pmPid與pid為經CDP取得之瀏覽器主程序pid(guarded呼叫才取, 未取得為undefined, 取不到為null); null代表下次呼叫須啟動新世代
+//live為瀏覽器仍可取用(已開始關閉或已斷線者為false), use為使用中之呼叫數
 let gen = null
+let gensRetired = new Set() //已作廢(不再供新呼叫取用)而瀏覽器尚未關閉完成之世代: 仍有呼叫使用中者待其全部結束才關閉(見retireGen)
+let wakes = new Set() //等待重試中之alive呼叫之喚醒函數, WHtml2png.close()時全部呼叫
 let genSeq = 0
 let closeEpoch = 0 //每次WHtml2png.close()遞增, 其前開始之呼叫不再重試重啟瀏覽器
 let refCount = 0 //繪圖中之呼叫數
@@ -495,6 +526,8 @@ let getGen = (executablePath, modeHeadless) => {
             pidTries: 0,
             pid: undefined,
             pmClose: undefined,
+            live: true,
+            use: 0,
         }
         g.pmBrowser = launchBrowser(executablePath, modeHeadless)
             .then((browser) => {
@@ -502,10 +535,12 @@ let getGen = (executablePath, modeHeadless) => {
                 //browser
                 g.browser = browser
 
-                //disconnected, 瀏覽器意外死亡時, 若仍為現行世代則歸零, 使下次呼叫重新啟動
+                //disconnected, 瀏覽器意外死亡時, 若仍為現行世代則歸零, 使下次呼叫重新啟動; 已無瀏覽器可關, 一併清除閒置計時器使行程可自然結束
                 browser.on('disconnected', () => {
+                    g.live = false
                     if (gen === g) {
                         gen = null
+                        scheduleIdleClose()
                     }
                 })
 
@@ -528,16 +563,10 @@ let getGen = (executablePath, modeHeadless) => {
 }
 
 
-//closeGen, 關閉指定世代; 若其為現行世代先歸零, 使後續呼叫直接啟動新世代, 不會取得關閉中之瀏覽器
-//曾有呼叫給opt.timeout之世代(guarded)才限時關閉並可強制結束, 回傳'closed'或killBrowser之結果字串, 啟動中(尚無瀏覽器可關)回傳'pending'並於啟動完成後在背景關閉;
-//未曾給opt.timeout之世代維持原行為(不限時等待啟動與關閉), 回傳null
-let closeGen = async (g, trace = null) => {
-    if (!g) {
-        return null
-    }
-    if (gen === g) {
-        gen = null
-    }
+//startClose, 開始關閉指定世代之瀏覽器, 只由closeGen呼叫一次, 回傳關閉之結果(見closeGen)
+let startClose = async (g, trace) => {
+
+    //未曾給opt.timeout之世代: 不限時等待啟動與關閉
     if (g.guarded !== true) {
         await g.pmBrowser
             .then((browser) => {
@@ -546,26 +575,75 @@ let closeGen = async (g, trace = null) => {
             .catch(() => {})
         return null
     }
-    if (g.pmClose === undefined) {
-        if (g.browser === undefined) {
 
-            //尚在啟動: 不等待啟動完成(啟動期間無從取得pid), 完成後取pid再於背景關閉(背景之處置經trace通知, 可能在呼叫已返回之後)
-            g.pmClose = g.pmBrowser
-                .then(async (browser) => {
-                    await ensurePid(g, browser)
-                    return closeBrowser(browser, () => g.pid, trace)
-                })
-                .catch(() => 'failed')
-            return 'pending'
-        }
-
-        //同一世代之關閉(各呼叫之逾時處置、重試前自癒、close()、閒置關閉)共用同一次處置, 不重複關閉或結束
-        g.pmClose = closeBrowser(g.browser, () => g.pid, trace)
+    //尚在啟動: 完成後取pid再關閉(背景之處置經trace通知, 可能在呼叫已返回之後)
+    if (g.browser === undefined) {
+        return g.pmBrowser
+            .then(async (browser) => {
+                await ensurePid(g, browser)
+                return closeBrowser(browser, () => g.pid, trace)
+            })
+            .catch(() => 'failed')
     }
-    else if (g.browser === undefined) {
+
+    return closeBrowser(g.browser, () => g.pid, trace)
+}
+
+
+//closeGen, 立即關閉指定世代(不論是否仍有呼叫使用中); 若其為現行世代先歸零, 使後續呼叫直接啟動新世代, 不會取得關閉中之瀏覽器
+//曾有呼叫給opt.timeout之世代(guarded)才限時關閉並可強制結束, 回傳'closed'或killBrowser之結果字串, 啟動中(尚無瀏覽器可關)不等待(啟動期間無從取得pid)而回傳'pending', 於啟動完成後在背景關閉;
+//未曾給opt.timeout之世代不限時等待啟動與關閉, 回傳null
+//同一世代之關閉(各呼叫之逾時處置、作廢、close()、閒置關閉)共用同一次處置, 不重複關閉或結束
+let closeGen = async (g, trace = null) => {
+    if (!g) {
+        return null
+    }
+    g.live = false
+    if (gen === g) {
+        gen = null
+    }
+    if (g.pmClose === undefined) {
+        g.pmClose = startClose(g, trace)
+            .then((r) => {
+                gensRetired.delete(g)
+                return r
+            })
+    }
+    if (g.guarded === true && g.browser === undefined) {
         return 'pending'
     }
     return g.pmClose
+}
+
+
+//holdGen, 登記本呼叫使用中之世代, 回傳釋放函數(只執行一次); 已作廢之世代於最後一個使用者釋放時關閉(不等待, 不拖住該呼叫之收尾)
+let holdGen = (g) => {
+    g.use++
+    let held = true
+    return () => {
+        if (!held) {
+            return
+        }
+        held = false
+        g.use--
+        if (g.use === 0 && gensRetired.has(g)) {
+            closeGen(g)
+        }
+    }
+}
+
+
+//retireGen, 作廢發生瀏覽器層錯誤之世代(規則R12): 立即不再供新呼叫取用; 無呼叫使用中即關閉並等待其完成, 仍有其他呼叫使用中者不中斷之, 待其全部結束才關閉
+let retireGen = async (g, trace) => {
+    if (gen === g) {
+        gen = null
+    }
+    if (g.pmClose === undefined) { //已在關閉或已關閉者(如WHtml2png.close())不再登記
+        gensRetired.add(g)
+    }
+    if (g.use === 0) {
+        await closeGen(g, trace)
+    }
 }
 
 
@@ -596,20 +674,20 @@ let evictCtx = (g, trace) => {
 }
 
 
-//getContext, 取得指定deviceScaleFactor之常駐context, playwright之deviceScaleFactor為context層級故依scale分快取; 快取綁定世代, 等待啟動期間世代已被關閉則拋錯; guard為true時另取瀏覽器主程序pid
+//getContext, 取得指定deviceScaleFactor之常駐context, playwright之deviceScaleFactor為context層級故依scale分快取; 快取綁定世代, 等待啟動期間世代已被關閉(g.live為false)則拋錯, 只是作廢者(retireGen)不中斷; guard為true時另取瀏覽器主程序pid
 //快取至多ctxMax項, 取用即移至最近使用, 超過即逐出最久未用者(evictCtx); 回傳之release釋放本呼叫之使用(只執行一次), 被逐出之context於使用者全部釋放後關閉
 let getContext = async (g, scale, guard, trace = null) => {
 
     //browser
     let browser = await g.pmBrowser
-    if (gen !== g) {
+    if (!g.live) {
         throw fixedErr('resident browser has been closed')
     }
 
     //pid, 給了opt.timeout之呼叫才取(經CDP, 每世代共用), 供逾時卡死時確認歸屬後強制結束
     if (guard) {
         await ensurePid(g, browser)
-        if (gen !== g) {
+        if (!g.live) {
             throw fixedErr('resident browser has been closed')
         }
     }
@@ -661,7 +739,6 @@ let getContext = async (g, scale, guard, trace = null) => {
                 closeCtx(ent)
             }
         }
-        return Promise.resolve(null)
     }
 
     //evictCtx, 超過上限逐出最久未用者(本項為最近使用, 不會被逐出)
@@ -673,21 +750,20 @@ let getContext = async (g, scale, guard, trace = null) => {
     }
     catch (err) {
         release()
-        if (gen !== g) {
+        if (!g.live) {
             throw fixedErr('resident browser has been closed') //等待期間世代已被關閉(WHtml2png.close()、瀏覽器斷線)者, 建立失敗係關閉所致(真playwright於瀏覽器關閉時拒絕建立中之newContext), 同建立完成後之比對以常駐瀏覽器已關閉結束, 不交診斷出口、不標世代(規則R20第3點, 外審h2p1105 F1)
         }
-        throw Object.assign(stepErr('browser.newContext()', err), { whGen: g }) //瀏覽器已啟動但無法建立context, 屬瀏覽器層錯誤, 附上世代供重試前關閉本世代; 對外為固定訊息, 原錯誤由exec交診斷出口(規則R23)
+        throw Object.assign(stepErr('browser.newContext()', err), { whGen: g }) //瀏覽器已啟動但無法建立context, 屬瀏覽器層錯誤, 附上世代供作廢本世代; 對外為固定訊息, 原錯誤由exec交診斷出口(規則R23)
     }
 
-    //check, 等待context建立期間世代已被關閉(WHtml2png.close()、他呼叫之瀏覽器層錯誤)者, 不回傳已關閉世代之context(規則R20第3點)
-    if (gen !== g) {
+    //check, 等待context建立期間世代已被關閉(WHtml2png.close()、他呼叫之瀏覽器層逾時)者, 不回傳已關閉世代之context(規則R20第3點)
+    if (!g.live) {
         release()
         throw fixedErr('resident browser has been closed')
     }
 
     return {
         context,
-        g,
         release,
     }
 }
@@ -716,7 +792,8 @@ let scheduleIdleClose = () => {
 }
 
 
-//aliveStrategy, 常駐模式: 使用模組層常駐瀏覽器與context, 出圖後不釋放; 只有瀏覽器層錯誤才於重試前關閉本呼叫所用之世代
+//aliveStrategy, 常駐模式: 使用模組層常駐瀏覽器與context, 出圖後不釋放; 只有瀏覽器層錯誤才作廢本呼叫所用之世代
+//heal為瀏覽器層逾時之處置(立即關閉, 規則R17), retire為瀏覽器層錯誤之處置(不中斷使用中之其他呼叫, 規則R12), waitRetry為重試前之等待
 let aliveStrategy = {
     begin: () => {
         return {
@@ -735,15 +812,46 @@ let aliveStrategy = {
             g.guarded = true
         }
 
-        let { context, release } = await getContext(g, scale, guard, trace)
-        return {
-            context,
-            release, //只釋放本呼叫對context之使用(被逐出之context於全部釋放後關閉), 常駐瀏覽器交由閒置計時器或WHtml2png.close()關閉
-            token: g,
+        //releaseGen, 自此至釋放為使用中; 取得context失敗者立即釋放
+        let releaseGen = holdGen(g)
+        try {
+            let r = await getContext(g, scale, guard, trace)
+            return {
+                context: r.context,
+                release: async () => {
+
+                    //只釋放本呼叫對context與世代之使用(被逐出之context、作廢之世代於全部釋放後關閉), 常駐瀏覽器交由閒置計時器或WHtml2png.close()關閉
+                    r.release()
+                    releaseGen()
+                    return null
+
+                },
+                token: g,
+            }
+        }
+        catch (err) {
+            releaseGen()
+            throw err
         }
     },
     heal: async (token, trace) => {
         return closeGen(token, trace)
+    },
+    retire: retireGen,
+    waitRetry: async (st) => {
+
+        //可由WHtml2png.close()提早結束(計時器隨之清除, 使行程可立即退出); 事件回呼內已呼叫close()者不等待
+        if (aliveStrategy.isAborted(st)) {
+            return
+        }
+        let wake = null
+        let pm = new Promise((resolve) => {
+            wake = resolve
+        })
+        wakes.add(wake)
+        await raceLimit(pm, timeRetry)
+        wakes.delete(wake)
+
     },
 }
 
@@ -806,6 +914,10 @@ let singleStrategy = {
     heal: async () => {
         return null
     },
+    retire: async () => {},
+    waitRetry: async () => {
+        await delay(timeRetry)
+    },
 }
 
 
@@ -815,14 +927,15 @@ async function core(width, height, scale, html, rd, strategy) {
     //st, 本次呼叫開始時之狀態(alive用於判斷其後是否被WHtml2png.close())
     let st = strategy.begin()
 
-    //rd, opt之逐鍵讀取(進入點以wsemi getOptReader建立, 整次呼叫共用): 只讀一般物件之自有屬性, 每鍵只取一次。規則R24: 一般之鍵給了而無效即改用預設(opt.debug為true時警告); 安全相關之鍵(執行檔路徑、寫入目標)以rd.strict系讀取, 給了而無效即拒絕
+    //rd, opt之逐鍵讀取(進入點以wsemi getOptReader建立並讀完各鍵, 整次呼叫共用): 只讀一般物件之自有屬性, 每鍵只取一次。規則R24: 一般之鍵給了而無效即改用預設(opt.debug為true時警告); 安全相關之鍵(執行檔路徑、寫入目標)以rd.strict系讀取, 給了而無效即拒絕
 
     //executablePath, 安全相關(執行檔路徑): 給了而非字串即拒絕, 不改用自帶之chrome; 未給(undefined、null、空字串)使用套件自帶之免安裝chrome, 皆經launchBrowser(w-playwright)啟動
     let executablePath = rd.strict('executablePath', '', (v) => typeof v === 'string', 'a string')
 
     //fdHtml, fdErr, 安全相關(寫入目標): 給了而無效即拒絕(不論本次是否寫入); 未給取'./_convertTemp'
-    let fdHtml = rd.strictPath('fdHtml', './_convertTemp', { nonBlank: true })
-    let fdErr = rd.strictPath('fdErr', './_convertTemp', { nonBlank: true })
+    //winName, Windows上含保留名(如con、NUL)或以點、空白結尾之路徑段者亦拒絕: 其他程式無法開啟或刪除該類資料夾
+    let fdHtml = rd.strictPath('fdHtml', './_convertTemp', { nonBlank: true, winName: true })
+    let fdErr = rd.strictPath('fdErr', './_convertTemp', { nonBlank: true, winName: true })
 
     //isWindows, 套件自帶之免安裝chrome只有Windows版, 故未指定executablePath時須為Windows
     if (!isWindows() && executablePath === '') {
@@ -873,18 +986,31 @@ async function core(width, height, scale, html, rd, strategy) {
     //modeHeadless, 無頭(不顯示UI)為預設, false顯示UI
     let modeHeadless = rd.enum('modeHeadless', 'new', [true, false, 'new', 'shell'])
 
-    //stylesHead, scriptsHead, execJsHead, execJsPost: 陣列; 只有一個元素而該元素無效(如['']、[null]、[{}], 依wsemi isearr之判定)者視為無效, 改用[]
-    let isList = (v) => isarr(v) && (v.length === 0 || isearr(v))
-    let stylesHead = rd('stylesHead', [], isList, 'an array (a lone element must be effective)', '[]')
-    let scriptsHead = rd('scriptsHead', [], isList, 'an array (a lone element must be effective)', '[]')
+    //isText, isLink, 陣列元素之種類: 字串與有限數字(轉為字串使用); 網址另收URL物件(取其網址)
+    let isText = (v) => isstr(v) || Number.isFinite(v)
+    let isLink = (v) => isText(v) || (v instanceof URL && isstr(v.href))
 
-    //execJsHead, execJsPost, 字串視為單一元素之陣列
-    let readJs = (key) => {
-        let v = rd(key, [], (x) => isstr(x) || isList(x), 'a string or an array (a lone element must be effective)', '[]')
-        if (isestr(v)) {
-            return [v]
+    //readList, 陣列選項(規則R24): 任一元素不屬其種類, 或只有一個元素而為空字串者, 整個鍵視為無效改用[]; 其餘之空白元素(空字串或只有空白)略過。當下即轉為字串陣列, 其後呼叫端改寫原陣列或URL物件不影響本次呼叫
+    let readList = (key, check, descItem, desc) => {
+        let vs = rd.arr(key, [], { check, desc: descItem }, desc, '[]')
+        if (vs.length === 1 && vs[0] === '') {
+            rd.warn(key, desc, '[]')
+            return []
         }
-        return isarr(v) ? v : []
+        return vs.map((v) => `${v}`).filter((v) => v.trim() !== '')
+    }
+
+    //stylesHead, scriptsHead
+    let stylesHead = readList('stylesHead', isLink, 'a string, a number or a URL object', 'an array (a lone element must be effective)')
+    let scriptsHead = readList('scriptsHead', isLink, 'a string, a number or a URL object', 'an array (a lone element must be effective)')
+
+    //execJsHead, execJsPost, 字串視為單一元素之陣列, 空白者視為沒有程式
+    let readJs = (key) => {
+        let v = rd.read(key)
+        if (isstr(v)) {
+            return v.trim() === '' ? [] : [v]
+        }
+        return readList(key, isText, 'a string or a number', 'a string or an array (a lone element must be effective)')
     }
     let execJsHead = readJs('execJsHead')
     let execJsPost = readJs('execJsPost')
@@ -984,17 +1110,19 @@ async function core(width, height, scale, html, rd, strategy) {
     //iCore
     let iCore = 0
 
-    //writeErrFile, 寫錯誤檔, 成功回傳null, 失敗回傳錯誤類型與代碼之固定詞彙'(錯誤類型[ 代碼])'(Node原錯誤含路徑, 只交診斷出口, 規則R23); 不拋錯, 不覆蓋原錯誤
+    //fsErr, wsemi fs系函數結果物件之錯誤: Node原錯誤附於cause(其error已去除路徑)者取之供診斷出口, 否則取error; 成功為null
+    let fsErr = (r) => {
+        return get(r, 'cause') || get(r, 'error') || null
+    }
+
+    //writeErrFile, 寫錯誤檔(含建立資料夾), 成功回傳null, 失敗回傳錯誤類型與代碼之固定詞彙'(錯誤類型[ 代碼])'(Node原錯誤含路徑, 只交診斷出口, 規則R23); 不拋錯, 不覆蓋原錯誤
     let writeErrFile = (fn, c) => {
-        try {
-            fs.mkdirSync(fdErr, { recursive: true })
-            fs.writeFileSync(path.resolve(fdErr, fn), c, 'utf8')
+        let err = fsErr(fsWriteText(path.resolve(fdErr, fn), c))
+        if (err === null) {
             return null
         }
-        catch (err) {
-            diag('w-html2png: write error file failed', { step: 'write error file', ...diag.brief(err) }, () => err, 'warn')
-            return diag.brief(err, { format: 'text' })
-        }
+        diag('w-html2png: write error file failed', { step: 'write error file', ...diag.brief(err) }, () => err, 'warn')
+        return diag.brief(err, { format: 'text' })
     }
 
     //removeHtml, 刪除funGetUrl場景之html暫存檔(只刪自建者), 失敗時原錯誤交診斷出口, 並依writeError寫錯誤檔(內容為固定詞彙, 規則R23), 不拋錯
@@ -1012,12 +1140,13 @@ async function core(width, height, scale, html, rd, strategy) {
         }
     }
 
-    //newProgress, 建立一次嘗試之進度紀錄: step為進行中之步驟(逾時時據以回報卡在哪一步), page/token/release為已取得者, useBrowser為已開始取用瀏覽器, cancelled為已被逾時處置放棄(其進行中之步驟自行收尾)
+    //newProgress, 建立一次嘗試之進度紀錄: step為進行中之步驟(逾時時據以回報卡在哪一步), page/token/release為已取得者(page於關閉成功後歸為null, 並記pageClosed), useBrowser為已開始取用瀏覽器, cancelled為已被逾時處置放棄(其進行中之步驟自行收尾)
     let newProgress = () => {
         return {
             attempt: 0,
             step: 'start',
             page: null,
+            pageClosed: false,
             token: null,
             release: null,
             fpHtml: null,
@@ -1032,6 +1161,12 @@ async function core(width, height, scale, html, rd, strategy) {
         if (trace) {
             trace('step', { attempt: c.attempt, step })
         }
+    }
+
+    //setPageClosed, 頁面已關閉成功: 逾時處置據以得知瀏覽器仍可回應(頁面層), 不再關閉同一頁面
+    let setPageClosed = (c) => {
+        c.page = null
+        c.pageClosed = true
     }
 
     //checkCancelled, 已被逾時處置放棄之嘗試不再往下操作頁面(拋錯由exec之fun(page)攔截)
@@ -1065,28 +1200,40 @@ async function core(width, height, scale, html, rd, strategy) {
         let needHeal = false
         let token = null
 
+        //checkAborted, 本呼叫開始後已被WHtml2png.close()者記錄已中止並回傳true, 不再啟動或取用瀏覽器: 須於啟動或取用之前、全部回呼(含step事件)與等待之後判定(規則R12第5點)
+        let checkAborted = () => {
+            if (!strategy.isAborted(st)) {
+                return false
+            }
+            earrs.push({
+                anchor: 'WHtml2png.close()',
+                err: 'aborted by WHtml2png.close()',
+            })
+            return true
+        }
+
         try {
 
-            //check, 本呼叫開始後已被WHtml2png.close()則不再啟動瀏覽器
-            if (strategy.isAborted(st)) {
-                earrs.push({
-                    anchor: 'WHtml2png.close()',
-                    err: 'aborted by WHtml2png.close()',
-                })
-            }
+            //check, 已中止則不再寫檔與呼叫funGetUrl
+            checkAborted()
 
             //url, 僅funGetUrl場景需寫html暫存檔, 否則直接以setContent灌入html字串
             let url = null
             if (size(earrs) === 0 && isfun(funGetUrl)) {
 
-                //writeFileSync
+                //fsCreateFile, 排他建立(含建立資料夾), 不覆寫既有檔案; 寫入前即登記路徑, 使寫到一半失敗者亦由收尾刪除
                 try {
                     setStep(c, 'write html file for funGetUrl')
-                    fs.mkdirSync(fdHtml, { recursive: true })
-                    let fp = path.resolve(fdHtml, `whweb_${id}.html`)
-                    fs.writeFileSync(fp, g, { encoding: 'utf8', flag: 'wx' }) //排他建立, 不覆寫既有檔案
-                    fpHtml = fp
-                    c.fpHtml = fp
+                    fpHtml = path.resolve(fdHtml, `whweb_${id}.html`)
+                    c.fpHtml = fpHtml
+                    let err = fsErr(fsCreateFile(fpHtml, g))
+                    if (err !== null) {
+                        if (get(err, 'code') === 'EEXIST') { //既有之檔案非本次所建, 不刪除
+                            fpHtml = null
+                            c.fpHtml = null
+                        }
+                        throw err
+                    }
                 }
                 catch (err) {
                     earrs.push({
@@ -1103,6 +1250,12 @@ async function core(width, height, scale, html, rd, strategy) {
                         if (ispm(url)) {
                             url = await url
                         }
+
+                        //check, null為不提供網址(改以setContent載入), 其餘須為非空字串; 不交給page.goto(), 使錯誤歸因於funGetUrl
+                        if (url !== null && !isestr(url)) {
+                            throw fixedErr('invalid return of opt.funGetUrl: must be a non-empty string or null')
+                        }
+
                     }
                     catch (err) {
                         earrs.push({
@@ -1124,12 +1277,14 @@ async function core(width, height, scale, html, rd, strategy) {
                 let pageOpen = false
                 try {
 
-                    //acquire, 依strategy取得context與釋放函數; 等待funGetUrl期間若已被WHtml2png.close()則不再啟動瀏覽器
-                    if (strategy.isAborted(st)) {
-                        earrs.push({
-                            anchor: 'WHtml2png.close()',
-                            err: 'aborted by WHtml2png.close()',
-                        })
+                    //acquire, 依strategy取得context與釋放函數; 等待funGetUrl期間或step事件之回呼內已被WHtml2png.close()者不再啟動瀏覽器
+                    let aborted = checkAborted()
+                    if (!aborted && !c.cancelled) {
+                        setStep(c, 'strategy.acquire')
+                        aborted = checkAborted()
+                    }
+                    if (aborted) {
+                        context = null
                     }
                     else if (c.cancelled) {
 
@@ -1145,7 +1300,6 @@ async function core(width, height, scale, html, rd, strategy) {
                     }
                     else {
                         try {
-                            setStep(c, 'strategy.acquire')
                             c.useBrowser = true
                             let ac = await strategy.acquire({
                                 executablePath,
@@ -1195,10 +1349,15 @@ async function core(width, height, scale, html, rd, strategy) {
                         }
                     }
 
-                    //page
+                    //page, 取得context後或step事件之回呼內已被WHtml2png.close()者不再開頁
+                    if (context !== null) {
+                        setStep(c, 'context.newPage()')
+                        if (checkAborted()) {
+                            context = null
+                        }
+                    }
                     if (context !== null) {
                         try {
-                            setStep(c, 'context.newPage()')
                             page = await context.newPage()
 
                             //cancelled, 開頁期間已逾時被放棄, 不再出圖, 關閉該頁面(不等待, 免被已卡住之瀏覽器拖住收尾)
@@ -1324,11 +1483,12 @@ async function core(width, height, scale, html, rd, strategy) {
                             }
                         }
 
-                        //close, 進入關閉步驟即不再由finally補關(關閉失敗亦不重關)
+                        //close, 進入關閉步驟即不再由finally補關(關閉失敗亦不重關); 關閉成功即登記, 使其後逾時者不重複關閉
                         try {
                             setStep(c, 'page.close()')
                             pageOpen = false
                             await page.close()
+                            setPageClosed(c)
                         }
                         catch (err) {
                             earrs.push({
@@ -1355,6 +1515,7 @@ async function core(width, height, scale, html, rd, strategy) {
                         pageOpen = false
                         await Promise.resolve()
                             .then(() => page.close())
+                            .then(() => setPageClosed(c))
                             .catch(() => {})
                     }
 
@@ -1465,8 +1626,8 @@ async function core(width, height, scale, html, rd, strategy) {
             trace('timeout', { attempt: c.attempt, step, timeout })
         }
 
-        //pageClosed, 關得掉頁面代表瀏覽器仍可回應, 屬頁面層問題
-        let pageClosed = false
+        //pageClosed, 關得掉頁面代表瀏覽器仍可回應, 屬頁面層問題; 逾時前已關閉成功者不再關閉
+        let pageClosed = c.pageClosed
         if (c.page !== null) {
             if (trace) {
                 trace('page-close-start', { attempt: c.attempt })
@@ -1558,22 +1719,37 @@ async function core(width, height, scale, html, rd, strategy) {
             break
         }
 
-        //check, 若retry=3, 執行3次都失敗時iCore=3, 則不再重試; 本呼叫開始後已被WHtml2png.close()亦不再重試
-        if (iCore >= retry || strategy.isAborted(st)) {
+        //last, 若retry=3, 執行3次都失敗時iCore=3, 則不再重試; 本呼叫開始後已被WHtml2png.close()亦不再重試
+        let last = iCore >= retry || strategy.isAborted(st)
+
+        //retire, 只有瀏覽器層錯誤才作廢本呼叫所用之世代(alive), 不論是否再重試, 使其後之呼叫不取用故障之瀏覽器; 頁面層錯誤不影響瀏覽器
+        //不再重試者不等待關閉完成(瀏覽器關不掉時不拖住本呼叫之結果)
+        if (r.needHeal) {
+            let pmRetire = strategy.retire(r.token, trace)
+            if (!last) {
+                await pmRetire
+            }
+        }
+
+        //check
+        if (last) {
             errTemp = r.message
             break
         }
 
-        //自癒, 只有瀏覽器層錯誤才關閉本呼叫所用之世代(alive), 其他並發呼叫之瀏覽器不受頁面層錯誤影響
-        if (r.needHeal) {
-            await strategy.heal(r.token, trace)
+        //延遲再重試
+        if (!strategy.isAborted(st)) {
+            if (trace) {
+                trace('retry', { attempt: iCore, wait: timeRetry })
+            }
+            await strategy.waitRetry(st)
         }
 
-        //延遲再重試
-        if (trace) {
-            trace('retry', { attempt: iCore, wait: 5000 })
+        //check, 等待關閉、事件回呼或等待重試期間已被WHtml2png.close()者不再重試, 保留本次之失敗原因並註明已中止
+        if (strategy.isAborted(st)) {
+            errTemp = `${r.message}${r.message.endsWith('\n') ? '' : '\n'}aborted by WHtml2png.close() in WHtml2png.close()\n`
+            break
         }
-        await delay(5000)
 
     }
 
@@ -1613,14 +1789,16 @@ async function coreSingle(width, height, scale, html, rd) {
  * 提供兩種瀏覽器使用模式(opt.mode):
  * 'single'為每次呼叫啟動新瀏覽器, 出圖後即關閉釋放, Node行程可自然結束, 適合排程批次;
  * 'alive'為常駐瀏覽器, 第一次呼叫時啟動, 同行程後續呼叫重用故出圖較快, 閒置超過1小時自動關閉,
- * 批次腳本結束前可呼叫WHtml2png.close()主動關閉常駐瀏覽器, 使Node行程可立即退出(close前已開始之呼叫不再重試重啟瀏覽器);
- * 只有瀏覽器層錯誤(無法開頁、瀏覽器斷線)才於重試前重啟常駐瀏覽器, 頁面層錯誤不影響同時進行之其他呼叫;
+ * 批次腳本結束前可呼叫WHtml2png.close()主動關閉常駐瀏覽器, 使Node行程可立即退出: close前已開始之呼叫不再啟動瀏覽器或開頁, 亦不再重試, 等待重試中者立即結束(reject訊息保留該次之失敗原因, 其後另起一行'aborted by WHtml2png.close() in WHtml2png.close()');
+ * 瀏覽器層錯誤(無法建立context、無法開頁、瀏覽器斷線)者, 不論是否再重試, 該常駐瀏覽器不再供新呼叫使用(下次呼叫啟動新瀏覽器), 使用中之其他呼叫不中斷, 待其全部結束才關閉; 頁面層錯誤不影響常駐瀏覽器與同時進行之其他呼叫;
  * alive模式依scale(deviceScaleFactor)常駐context, 每個常駐瀏覽器至多8個, 超過即關閉最久未用者(其仍有進行中之呼叫時, 待其結束才關閉, 不影響該呼叫)
  *
  * 未指定opt.executablePath時使用套件自帶之免安裝chrome(只支援Windows), 經WHtml2png.ensureBins(即src/ensureBins.mjs)取得檔案組chrome:
  * 首次調用時下載(約200MB, 或自鏡像W_BIN_MIRROR取得)portable.zip之8個分割, 組合、解出portable/App/Chrome-bin/後逐檔以bin/manifest.json之SHA-256與大小校驗, 整組放入快取(預設本套件根目錄之bin-cache/<組識別>/, 與當前工作路徑無關),
  * 之後自快取取得(每行程首次亦校驗, 一檔不符即整組重取); 安裝套件時不下載; 環境變數W_BIN_CACHE、W_BIN_MIRROR、W_BIN_OFFLINE見README〈外部執行檔〉;
  * 取得chrome永不寫入當前工作路徑(僅opt.fdHtml/opt.fdErr之預設為當前工作路徑下之./_convertTemp)
+ *
+ * opt各鍵於呼叫當下一次讀完, 其後改寫、刪除或加上鍵, 或改寫所給之陣列, 皆不影響該次呼叫
  *
  * opt各鍵之無效值處置(規則R24): opt只讀一般物件(原型為Object.prototype或null)之自有屬性; 一般之鍵給了而不屬其種類者視為未給、改用預設(opt.debug為true時警告一次, 有opt.funLog者交之, 否則console.warn);
  * executablePath、fdHtml、fdErr屬執行檔路徑與寫入目標, 給了而無效即reject, 不改用其他值; opt非一般物件時讀此三鍵即reject'invalid opt: must be a readable object'
@@ -1631,7 +1809,7 @@ async function coreSingle(width, height, scale, html, rd) {
  *
  * 頁面模板預先載入lodash(全域_)與wsemi(全域w), 皆由本套件相依之本機檔案供應(不需網路), 可於execJsHead、execJsPost使用
  *
- * 內容皆逐字插入頁面(含$&、$'、$$等字樣): html置於div#pl內; execJsHead與execJsPost以inline之script插入, 內容不得含字面</script>(需要時寫成<\/script>);
+ * 內容皆逐字插入頁面(含$&、$'、$$等字樣): html置於div#pl內; execJsHead與execJsPost以inline之script插入, 內容不得含</script(不分大小寫, 其後為空白、/或>者皆會結束該段程式), 請寫成<\/script;
  * stylesHead與scriptsHead之網址以屬性值逸出(&<>"'`)後插入, 請給原始網址(勿先行HTML逸出);
  * 未給opt.funGetUrl時以setContent載入(about:blank), html內之本機檔案(file://)與相對路徑資源不會載入, 請改用data url或給opt.funGetUrl
  *
@@ -1650,24 +1828,26 @@ async function coreSingle(width, height, scale, html, rd) {
  * @param {String} [opt.mode='single'] 輸入瀏覽器使用模式字串，'single'代表每次呼叫啟閉瀏覽器，'alive'代表常駐瀏覽器供同行程重用，預設'single'
  * @param {String} [opt.executablePath=''] 輸入瀏覽器執行檔路徑字串，可指定本機安裝之Google Chrome(須自行安裝)或Playwright受管之Chromium(以w-playwright之ensureChromium({ kind: 'chromium' })取得，勿用npx playwright install)等(給予時不限作業系統；一律經w-playwright啟動並加入守門參數)，未給則使用套件自帶之免安裝chrome(只支援Windows，經ensureBins取得，快取無檔時自動下載或自鏡像取得)，給予時不取套件自帶之chrome；給了而非字串即reject('invalid opt.executablePath: must be a string')，未給(undefined、null、空字串)才用自帶之chrome；注意alive模式之常駐瀏覽器由同行程第一次呼叫決定執行檔與modeHeadless，欲切換須先呼叫WHtml2png.close()，預設''
  * @param {Boolean|String} [opt.modeHeadless='new'] 輸入是否無頭，false代表顯示UI，其餘視為無頭，預設'new'
- * @param {Array} [opt.stylesHead=[]] 輸入引用css程式碼網址陣列，預設[]
- * @param {Array} [opt.scriptsHead=[]] 輸入引用js程式碼網址陣列，預設[]
- * @param {String|Array} [opt.execJsHead=''] 輸入插入head內執行js程式碼字串或陣列，預設''
- * @param {String|Array} [opt.execJsPost=''] 輸入於dom末插入執行js程式碼字串或陣列，預設''
- * @param {Function} [opt.funGetUrl=null] 輸入轉換goto所使用本機網址(fpHtml)成為url之函數，預設null
+ * @param {Array} [opt.stylesHead=[]] 輸入引用css程式碼網址陣列，元素須為字串(另收有限數字與URL物件，轉為字串使用)，任一元素不屬者整個視為無效而改用預設，空字串或只有空白之元素略過，預設[]
+ * @param {Array} [opt.scriptsHead=[]] 輸入引用js程式碼網址陣列，元素規則同opt.stylesHead，預設[]
+ * @param {String|Array} [opt.execJsHead=''] 輸入插入head內執行js程式碼字串或陣列，陣列之元素須為字串(另收有限數字，轉為字串使用)，任一元素不屬者整個視為無效而改用預設，空字串或只有空白者略過，預設''
+ * @param {String|Array} [opt.execJsPost=''] 輸入於dom末插入執行js程式碼字串或陣列，規則同opt.execJsHead，預設''
+ * @param {Function} [opt.funGetUrl=null] 輸入轉換goto所使用本機網址(fpHtml)成為url之函數，格式為(fpHtml)=>url，可回傳Promise；須回傳非空字串之網址，或回傳null代表不提供網址(改以setContent載入)，其餘回傳值視為該次失敗，訊息為'invalid return of opt.funGetUrl: must be a non-empty string or null in funGetUrl(fpHtml)'，預設null
  * @param {Function} [opt.funPageWait=null] 輸入前端瀏覽器內偵測等待完成之函數，可用window或document等，回傳true則代表渲染完成可進行截圖，逾時60秒，預設null
  * @param {Boolean} [opt.rejectOnPageError=false] 輸入頁面端發生未捕捉之例外(含未處理之Promise rejection)時是否視為失敗(依retry重試後reject，訊息含頁面錯誤)；為true時，載入後等待頁面完成之結果為限時內未load(onTrace之page-settled為'no-load')者亦視為該次失敗(無從確認頁面錯誤皆已收到)，訊息為'waitPageSettled failed (no-load)'，依retry重試；預設false(維持出圖，未load亦續往下)
- * @param {Integer} [opt.retry=3] 輸入總嘗試次數整數(含第一次)，1至4294967295之整數或其字串，非此者(含Infinity、十六進位字串)改用預設；每次失敗後等待5秒再試；不另設較低之上限，單次時長可用opt.timeout限制，預設3
+ * @param {Integer} [opt.retry=3] 輸入總嘗試次數整數(含第一次)，1至4294967295之整數或其字串，非此者(含Infinity、十六進位字串)改用預設；每次失敗後等待5秒再試(alive模式之等待可由WHtml2png.close()立即結束)；不另設較低之上限，單次時長可用opt.timeout限制，預設3
  * @param {Number} [opt.timeout=null] 輸入單次出圖(每次嘗試)之允許時長毫秒數，有效正數(數字或數字字串)且不超過2147483647，預設null；超過視為該次失敗並依retry重試，訊息開頭為`timeout[Nms] in 步驟`(步驟如waitPageSettled、funPageWait、context.newPage()、page.goto())，可據以判斷卡在哪一步。逾時後先限時5秒關閉該頁面：關得掉代表瀏覽器仍可回應，屬頁面層問題，不重啟瀏覽器，不牽連並發呼叫；尚無頁面(取得瀏覽器或開頁卡住)或關不掉屬瀏覽器層問題，關閉本呼叫所用之瀏覽器(alive為本呼叫所用之常駐瀏覽器，不論是否再重試，下次呼叫即啟動新瀏覽器；其他使用同一常駐瀏覽器之並發呼叫會失敗，由各自之retry接住)，關閉限時10秒，超過則確認該pid仍為本實例啟動之瀏覽器後樹狀強制結束(pid於啟動時經CDP取得，無法確認者不結束並於訊息註明)；funGetUrl卡住等尚未取用瀏覽器之逾時不動瀏覽器。每次嘗試最長約timeout加25秒(5秒關頁面、10秒關閉瀏覽器、5秒結束指令、5秒確認斷線)，整次呼叫最長約此值乘retry再加5秒乘(retry-1)；計時不含取得套件自帶chrome(ensureBins有其自身逾時)與重試前之等待。小數毫秒向上取整。未給或非預期之輸入(非有效正數、超過2147483647、非數字、讀取拋錯)視為未給，不限時，流程與未支援前相同。給了此選項之呼叫所用之常駐瀏覽器，其WHtml2png.close()與閒置自動關閉亦限時並可強制結束(其處置結果不回傳亦不通知)
- * @param {Function} [opt.onTrace=null] 輸入觀察回調函數，格式為(e)=>{}，e為凍結之事件物件{ type, ... }，於內部事件發生當下同步呼叫(供測試與診斷以事件而非等待時間同步)，其拋錯與回傳值皆忽略，預設null；type為'attempt'(開始一次嘗試，含attempt、timeout)、'step'(進入步驟，含attempt、step)、'page-settled'(載入後等待頁面完成之結果，含attempt、result為'settled'已靜止、'no-load'限時內未load或頁面已關閉、'busy'限時內未能靜止、'no-timer'頁面計時器未回應或'error'頁面內等待反覆失敗；後四者不視為失敗，續往下檢查與截圖，惟給了opt.rejectOnPageError為true時'no-load'視為該次失敗)、'timeout'(該次嘗試逾時，含attempt、step、timeout)、'page-close-start'(逾時後開始限時關閉頁面，含attempt)、'page-close'(逾時後關閉頁面之結果，含attempt、closed)、'browser-close-start'(開始限時關閉瀏覽器)、'browser-close'(限時關閉瀏覽器之結果，含closed)、'browser-kill'(強制結束之處置，含result為'killed'、'gone'、'no-pid'、'unverified'、'failed'或'unconfirmed'，及pid)、'cancelled'(已逾時之嘗試於其進行中之步驟成功返回後被放棄，含attempt、step；以錯誤返回者不通知；此事件與逾時之嘗試其後的'step'可能在呼叫已reject之後才通知)、'retry'(失敗後即將等待再試，含attempt、wait)、'context-evict'(alive模式之常駐context超過上限8而逐出最久未用者，含scale與busy，busy為true代表其仍有進行中之呼叫而待其結束才關閉；通知取用新scale而觸發逐出之呼叫)；'browser-kill'的result為'gone'時代表與瀏覽器之連線已斷而未結束行程，單次出圖成功後釋放瀏覽器失敗(如pid不明)不影響回傳圖片，僅經此事件可見
- * @param {Function} [opt.funLog=null] 輸入診斷輸出函數，格式為(label, safe, detail)=>{}，給予時診斷輸出只交給它(不寫console)，label為固定詞彙，safe為安全摘要(step、attempt、errType、errCode)，detail為外部原錯誤(經wsemi遮罩憑證與引號內路徑後之副本)；用於出圖各步驟之失敗(建立context、開頁、設定視窗大小、載入、funPageWait、截圖、關閉頁面、釋放瀏覽器、寫html暫存檔、寫錯誤檔、刪除html暫存檔，label為'w-html2png: <步驟> failed')，reject與錯誤檔皆為固定訊息'<步驟> failed (錯誤類型[ 代碼])'(如'page.screenshot() failed (Error)'、'context.newPage() failed (Error)'、'write html file for funGetUrl failed (Error ENOTDIR)')，代碼僅於原錯誤帶有系統或Node錯誤碼時附上，不含Playwright或Node之原錯誤(使用端之funGetUrl所拋之錯誤與頁面錯誤則保留其訊息並遮罩憑證)；未給時console.warn只輸出label與safe，預設null
+ * @param {Function} [opt.onTrace=null] 輸入觀察回調函數，格式為(e)=>{}，e為凍結之事件物件{ type, ... }，於內部事件發生當下同步呼叫(供測試與診斷以事件而非等待時間同步)，其拋錯與回傳值皆忽略，預設null；type為'attempt'(開始一次嘗試，含attempt、timeout)、'step'(進入步驟，含attempt、step)、'page-settled'(載入後等待頁面完成之結果，含attempt、result為'settled'已靜止、'no-load'限時內未load或頁面已關閉、'busy'限時內未能靜止、'no-timer'頁面計時器未回應或'error'頁面內等待反覆失敗；後四者不視為失敗，續往下檢查與截圖，惟給了opt.rejectOnPageError為true時'no-load'視為該次失敗)、'timeout'(該次嘗試逾時，含attempt、step、timeout)、'page-close-start'(逾時後開始限時關閉頁面，含attempt)、'page-close'(逾時後關閉頁面之結果，含attempt、closed)、'browser-close-start'(開始限時關閉瀏覽器)、'browser-close'(限時關閉瀏覽器之結果，含closed)、'browser-kill'(強制結束之處置，含result為'killed'、'gone'、'no-pid'、'unverified'、'failed'或'unconfirmed'，及pid)、'cancelled'(已逾時之嘗試於其進行中之步驟成功返回後被放棄，含attempt、step；以錯誤返回者不通知；此事件與逾時之嘗試其後的'step'可能在呼叫已reject之後才通知，最後一次嘗試因瀏覽器層錯誤而關閉瀏覽器之'browser-close'與'browser-kill'亦同)、'retry'(失敗後即將等待再試，含attempt、wait)、'context-evict'(alive模式之常駐context超過上限8而逐出最久未用者，含scale與busy，busy為true代表其仍有進行中之呼叫而待其結束才關閉；通知取用新scale而觸發逐出之呼叫)；'browser-kill'的result為'gone'時代表與瀏覽器之連線已斷而未結束行程，單次出圖成功後釋放瀏覽器失敗(如pid不明)不影響回傳圖片，僅經此事件可見
+ * @param {Function} [opt.funLog=null] 輸入診斷輸出函數，給予時警告與診斷只交給它(不寫console)，依來源有兩種呼叫：opt.debug為true時之無效值警告為(msg, info)=>{}，msg為固定詞彙之訊息(如'[w-html2png] invalid opt.retry: must be …')，info為{ fn, reason, key }；步驟失敗之診斷為(label, safe, detail)=>{}，label為固定詞彙，safe為安全摘要(step、attempt、errType、errCode)，detail為外部原錯誤(經wsemi遮罩憑證與引號內路徑後之副本)；用於出圖各步驟之失敗(建立context、開頁、設定視窗大小、載入、funPageWait、截圖、關閉頁面、釋放瀏覽器、寫html暫存檔、寫錯誤檔、刪除html暫存檔，label為'w-html2png: <步驟> failed')，reject與錯誤檔皆為固定訊息'<步驟> failed (錯誤類型[ 代碼])'(如'page.screenshot() failed (Error)'、'context.newPage() failed (Error)'、'write html file for funGetUrl failed (Error ENOTDIR)')，代碼僅於原錯誤帶有系統或Node錯誤碼時附上，不含Playwright或Node之原錯誤(使用端之funGetUrl所拋之錯誤與頁面錯誤則保留其訊息並遮罩憑證)；未給時console.warn只輸出label與safe，預設null
  * @param {Boolean} [opt.logDetail=false] 輸入未給opt.funLog時，是否於console以遮罩憑證後之細節(外部原錯誤)取代safe輸出之布林值，須為true才生效，預設false
  * @param {Boolean} [opt.writeError=false] 輸入是否輸出錯誤訊息至檔案布林值，預設false
- * @param {String} [opt.fdHtml='./_convertTemp'] 輸入臨時儲存繪圖用html檔之資料夾位置字串(相對於當前工作路徑)，僅設定opt.funGetUrl時會產生html暫存檔；給了而非非空白字串(或含NUL字元)即reject(如'invalid opt.fdHtml: must be a non-empty string')，不論本次是否寫入，預設'./_convertTemp'
- * @param {String} [opt.fdErr='./_convertTemp'] 輸入臨時儲存錯誤檔之資料夾位置字串(相對於當前工作路徑)；給了而非非空白字串(或含NUL字元)即reject，不論本次是否寫入，預設'./_convertTemp'
+ * @param {String} [opt.fdHtml='./_convertTemp'] 輸入臨時儲存繪圖用html檔之資料夾位置字串(相對於當前工作路徑)，僅設定opt.funGetUrl時會產生html暫存檔；給了而無效即reject，不論本次是否寫入：非字串或空字串為'invalid opt.fdHtml: must be a non-empty string'，只有空白為'… must be a non-blank string'，含NUL字元為'… must not contain a NUL character'，其中一段只有空白(如'a/ /b')為'… must not contain a blank path segment'，Windows上其中一段為保留名(如con、NUL)或以點、空白結尾者為'… must not contain a name that is reserved on Windows or ends with a dot or space'，預設'./_convertTemp'
+ * @param {String} [opt.fdErr='./_convertTemp'] 輸入臨時儲存錯誤檔之資料夾位置字串(相對於當前工作路徑)；給了而無效即reject，條件與訊息同opt.fdHtml，不論本次是否寫入，預設'./_convertTemp'
  * @param {Boolean} [opt.debug=false] 輸入是否於一般之鍵給了而無效時警告，須為true才生效，預設false
  * @returns {Promise} 回傳Promise，resolve為回傳base64圖片，reject為錯誤訊息字串(opt.executablePath、fdHtml、fdErr給了而無效時為'invalid opt.<鍵>: must be …'、opt非一般物件時為'invalid opt: must be a readable object'；opt.executablePath給了而非既有檔案時為'invalid opt.executablePath: must be an existing file'，不含所給之路徑；寬、高、scale超過尺寸上限時為'invalid <名稱>: must be at most <上限>'；出圖各步驟失敗時為'<步驟> failed (錯誤類型[ 代碼]) in <錨點>'(見opt.funLog)；取不到套件自帶之chrome時為'[錯誤碼] 說明'，錯誤碼如E_OFFLINE_MISSING、E_HASH_MISMATCH，離線缺檔為'[E_OFFLINE_MISSING] '加組名與固定說明，字串不帶路徑與sha256，放置位置請呼叫ensureBins()自其錯誤之err.missing[]取得；啟動瀏覽器失敗時訊息含'[錯誤碼] 說明'，錯誤碼如E_LAUNCH、E_LAUNCH_TIMEOUT、E_LOGON_GUARD)
  * @example
+ * import fs from 'fs'
+ * import WHtml2png from 'w-html2png'
  *
  * async function testa() {
  *
@@ -1711,8 +1891,8 @@ async function coreSingle(width, height, scale, html, rd) {
 async function WHtml2png(width = 700, height = 400, scale = 3, html = '', opt = {}) {
     // console.log('WHtml2png', width, height, scale, opt)
 
-    //rd, opt之讀取器, 整次呼叫共用(每鍵只取一次)
-    let rd = getOptReader('w-html2png', opt)
+    //rd, opt之讀取器, 整次呼叫共用(每鍵只取一次); keys使各鍵於此一次讀完(快照), 其後之await期間呼叫端改寫opt不影響本次呼叫
+    let rd = getOptReader('w-html2png', opt, { keys: optKeys })
 
     //mode
     let mode = rd.enum('mode', 'single', ['single', 'alive'])
@@ -1731,12 +1911,15 @@ async function WHtml2png(width = 700, height = 400, scale = 3, html = '', opt = 
 }
 
 
-//close, 主動關閉alive模式之常駐瀏覽器並清除閒置計時器, 供批次腳本結束前呼叫使Node行程可立即退出; close前已開始之呼叫不再重試重啟瀏覽器
+//close, 主動關閉alive模式之常駐瀏覽器(含已作廢而尚未關閉完成者)並清除閒置計時器, 供批次腳本結束前呼叫使Node行程可立即退出; close前已開始之呼叫不再重試重啟瀏覽器, 等待重試中者立即以其失敗原因結束
 WHtml2png.close = async () => {
     closeEpoch++
     clearTimeout(timerIdle)
     timerIdle = null
-    await closeGen(gen)
+    for (let wake of wakes) {
+        wake()
+    }
+    await Promise.all([gen, ...gensRetired].map((g) => closeGen(g)))
 }
 
 

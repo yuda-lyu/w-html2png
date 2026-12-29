@@ -158,7 +158,14 @@ describe('unit-optRead', function() {
             ['', 'must be a non-empty string'],
             ['   ', 'must be a non-blank string'],
             [nul, 'must not contain a NUL character'],
+            ['a/ /b', 'must not contain a blank path segment'],
+            ['./  ', 'must not contain a blank path segment'],
         ]
+        if (process.platform === 'win32') { //其他程式無法開啟或刪除之資料夾名稱, 只於Windows拒絕
+            for (let v of ['con', 'sub/NUL', 'out.', 'out ', 'x./y']) {
+                cases.push([v, 'must not contain a name that is reserved on Windows or ends with a dot or space'])
+            }
+        }
 
         for (let key of ['fdHtml', 'fdErr']) {
 
@@ -251,6 +258,24 @@ describe('unit-optRead', function() {
 
     })
 
+    describe('opt.funLog之兩種呼叫(R24、R23)', function() {
+
+        //spec: JSDoc之opt.funLog: 無效值之警告為(msg, { fn, reason, key }), 步驟失敗之診斷為(label, safe, detail)
+        it('無效值之警告給2個引數, 步驟失敗之診斷給3個引數', async function() {
+            let calls = []
+            env.cfg.screenshot = 'reject'
+            let r = await draw(base({ writeError: 'y', debug: true, funLog: (...args) => calls.push(args) }))
+            assert.strict.equal(r.ok, false)
+            assert.strict.deepStrictEqual(calls.map((v) => v.length), [2, 3])
+            assert.strict.equal(calls[0][0], '[w-html2png] invalid opt.writeError: must be a boolean, using default false')
+            assert.strict.deepStrictEqual(calls[0][1], { fn: 'w-html2png', reason: 'invalid', key: 'writeError' })
+            assert.strict.equal(calls[1][0], 'w-html2png: page.screenshot() failed')
+            assert.strict.deepStrictEqual(calls[1][1], { step: 'page.screenshot()', attempt: 1, errType: 'Error' })
+            assert.strict.equal(calls[1][2] instanceof Error, true)
+        })
+
+    })
+
     describe('stylesHead、scriptsHead、execJsHead、execJsPost: 只有一個元素而該元素無效之陣列視為無效(R24)', function() {
 
         //spec: R24: 單一無效元素之陣列(wsemi isearr之判定)改用[], 不注入任何標籤或程式; 空陣列即預設; 兩個以上元素者逐一插入
@@ -260,10 +285,14 @@ describe('unit-optRead', function() {
                 seen.push(pg.html)
                 return Buffer.from('fake-png')
             }
+            for (let b of env.launches) {
+                b.cfg.screenshot = env.cfg.screenshot //常駐模式重用之瀏覽器, 其cfg為啟動時之複本
+            }
             let r = await draw(base(o))
             assert.strict.equal(r.ok, true, r.e)
             return seen[0]
         }
+        let pageAlive = (o) => pageOf({ mode: 'alive', ...o }) //多案共用同一瀏覽器, 免逐次啟動
 
         for (let key of ['stylesHead', 'scriptsHead', 'execJsHead', 'execJsPost']) {
             it(`${key}: [''], [null], [{}]之頁面同未給, debug時警告; 空陣列不警告`, async function() {
@@ -282,9 +311,72 @@ describe('unit-optRead', function() {
             })
         }
 
+        //spec: R24: 元素須為字串或有限數字(網址另收URL物件); 任一元素不屬者整個鍵視為無效改用[], 不以原始之TypeError結束
+        let bads = [
+            ['Symbol', Symbol('x')],
+            ['無原型之物件', Object.create(null)],
+            ['undefined', undefined],
+            ['null', null],
+            ['{}', {}],
+            ['NaN', NaN],
+            ['Infinity', Infinity],
+            ['true', true],
+            ['bigint', 7n],
+            ['巢狀陣列', ['b']],
+            ['String物件', Object('b')],
+            ['函數', () => 'b'],
+            ['帶href之一般物件', { href: 'b' }],
+            ['原型為URL之物件(讀href即拋錯)', Object.create(URL.prototype)],
+        ]
+        for (let [key, kind] of [
+            ['stylesHead', 'a string, a number or a URL object'],
+            ['scriptsHead', 'a string, a number or a URL object'],
+            ['execJsHead', 'a string or a number'],
+            ['execJsPost', 'a string or a number'],
+        ]) {
+            it(`${key}: 任一元素不是字串或數字 -> 整個鍵改用[], debug時警告一次並指出該元素之序號`, async function() {
+                let plain = await pageAlive({})
+                let arrs = bads.flatMap(([name, v]) => [[name, [v], 0], [name, ['a', v], 1], [name, [v, 'a'], 0]])
+                if (key.startsWith('exec')) {
+                    arrs.push(['URL物件', ['a', new URL('http://h/b')], 1])
+                }
+                for (let [name, arr, i] of arrs) {
+                    let warns = []
+                    getOptReader.resetWarned()
+                    let g = await pageAlive({ [key]: arr, debug: true, funLog: (m) => warns.push(m) })
+                    assert.strict.equal(g, plain, `${name}[${i}]`)
+                    assert.strict.deepStrictEqual(warns, [`[w-html2png] invalid opt.${key}[${i}]: must be ${kind}, using default []`], name)
+                }
+            })
+
+            it(`${key}: 空字串或只有空白之元素略過, 其餘照插入, 不警告`, async function() {
+                let warns = []
+                let g = await pageAlive({ [key]: ['', 'a', '  ', '\n\t', 5], debug: true, funLog: (m) => warns.push(m) })
+                let g0 = await pageAlive({ [key]: ['a', '5'] })
+                assert.strict.equal(g, g0) //數字照字串使用
+                assert.strict.equal(g0.includes(key.startsWith('exec') ? '<script>a</script>' : '="a"'), true) //前提: 有效元素確有插入
+                assert.strict.equal(await pageAlive({ [key]: ['', ' '] }), await pageAlive({}))
+                assert.strict.deepStrictEqual(warns, [])
+            })
+        }
+
+        it('只有空白之execJsHead與execJsPost字串不插入程式', async function() {
+            let plain = await pageAlive({})
+            for (let v of ['', '  ', '\n']) {
+                assert.strict.equal(await pageAlive({ execJsHead: v, execJsPost: v }), plain, label(v))
+            }
+        })
+
+        it('URL物件取其網址', async function() {
+            let g = await pageAlive({ stylesHead: [new URL('http://h/a.css')], scriptsHead: ['b.js', new URL('http://h/a.js')] })
+            assert.ok(g.includes('<link href="http://h/a.css" rel="stylesheet" />'), g)
+            assert.ok(g.includes('<script src="b.js"></script>'), g)
+            assert.ok(g.includes('<script src="http://h/a.js"></script>'), g)
+        })
+
         it('兩個以上元素之陣列與單一有效元素照插入', async function() {
-            let g = await pageOf({ stylesHead: ['a.css', ''], scriptsHead: ['b.js'], execJsHead: ['c', ''], execJsPost: ['d'] })
-            assert.ok(g.includes('<link href="a.css" rel="stylesheet" /><link href="" rel="stylesheet" />'), g)
+            let g = await pageOf({ stylesHead: ['a.css', 'a2.css'], scriptsHead: ['b.js'], execJsHead: ['c', ''], execJsPost: ['d'] })
+            assert.ok(g.includes('<link href="a.css" rel="stylesheet" /><link href="a2.css" rel="stylesheet" />'), g)
             assert.ok(g.includes('<script src="b.js"></script>'), g)
             assert.ok(g.includes('<script>c</script>'), g)
             assert.ok(g.includes('<script>d</script>'), g)

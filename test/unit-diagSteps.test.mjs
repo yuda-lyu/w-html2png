@@ -206,6 +206,105 @@ describe('unit-diagSteps', function() {
         assert.strict.equal(env.launches.length, 0) //寫檔失敗即不啟動瀏覽器
     })
 
+    //onWriteHtml, 暫換fs.writeFileSync: 寫html暫存檔(whweb_)時改呼叫fn(fp, write0, args), 執行run後還原
+    let onWriteHtml = async (fn, opt) => {
+        let write0 = fs.writeFileSync
+        fs.writeFileSync = (fp, ...args) => {
+            if (String(fp).includes('whweb_')) {
+                return fn(fp, write0, args)
+            }
+            return write0(fp, ...args)
+        }
+        try {
+            return await run(opt)
+        }
+        finally {
+            fs.writeFileSync = write0
+        }
+    }
+
+    for (let mode of ['single', 'alive']) {
+        it(`${mode}: 寫html暫存檔寫到一半失敗 -> 固定訊息, 已寫入之部分亦刪除, 不呼叫funGetUrl`, async function() {
+            //spec: 規則R5: html暫存檔不論成敗皆由本次呼叫刪除
+            let fps = []
+            let n = 0
+            let { r, logs } = await onWriteHtml((fp, write0) => {
+                fps.push(fp)
+                write0(fp, 'PARTIAL')
+                throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC', syscall: 'write' })
+            }, {
+                mode,
+                funGetUrl: () => {
+                    n++
+                    return 'http://127.0.0.1:9/x'
+                },
+            })
+            assert.strict.equal(r.e, 'write html file for funGetUrl failed (Error ENOSPC) in write html file for funGetUrl\n')
+            assert.strict.equal(fps.length, 1) //前提: 已寫入一部分
+            assert.strict.equal(fs.existsSync(fps[0]), false)
+            assert.strict.equal(n, 0)
+            assert.strict.equal(logs.length, 1)
+            assert.strict.equal(env.launches.length, 0)
+        })
+    }
+
+    it('html暫存檔之路徑已有他檔 -> 不覆寫亦不刪除該檔, 固定訊息帶代碼EEXIST', async function() {
+        //spec: 規則R5: 排他建立; 只刪自建者
+        let fpKeep = null
+        let { r } = await onWriteHtml((fp, write0, args) => {
+            fpKeep = fp
+            write0(fp, 'OTHER') //寫入之前已由他方建立
+            return write0(fp, ...args)
+        }, { mode: 'single', funGetUrl: () => 'http://127.0.0.1:9/x' })
+        assert.strict.equal(r.e, 'write html file for funGetUrl failed (Error EEXIST) in write html file for funGetUrl\n')
+        assert.strict.equal(fs.readFileSync(fpKeep, 'utf8'), 'OTHER')
+    })
+
+    it('同時進行之兩次呼叫各用自己之html暫存檔, 互不刪除', async function() {
+        //spec: 規則R5: 暫存檔名含該次呼叫之識別碼; 只刪自建者
+        let fps = []
+        let r2 = null
+        let kept = null
+        let { r } = await run({
+            mode: 'single',
+            funGetUrl: async (fp) => {
+                fps.push(fp)
+                r2 = await settle(call({ //第一次呼叫之暫存檔仍在時, 完成第二次呼叫
+                    mode: 'single',
+                    funGetUrl: (fp2) => {
+                        fps.push(fp2)
+                        return 'http://127.0.0.1:9/x'
+                    },
+                }))
+                kept = fs.existsSync(fp)
+                return 'http://127.0.0.1:9/x'
+            },
+        })
+        assert.strict.deepStrictEqual([r.ok, r2.ok], [true, true], `${r.e} ${r2.e}`)
+        assert.strict.equal(new Set(fps).size, 2)
+        assert.strict.equal(kept, true)
+        assert.strict.deepStrictEqual(fs.readdirSync(fdTest), ['blocker']) //兩次皆已刪除自己者
+    })
+
+    for (let [name, v] of [['undefined', undefined], ['空字串', ''], ['數字', 5], ['{}', {}], ['陣列', ['http://h/x']], ['URL物件', new URL('http://h/x')], ['false', false]]) {
+        it(`funGetUrl回傳${name} -> 以固定訊息歸因於funGetUrl, 不啟動瀏覽器, 刪除html暫存檔`, async function() {
+            //spec: JSDoc之opt.funGetUrl: 須回傳非空字串或null(或以其解決之Promise)
+            for (let funGetUrl of [() => v, async () => v]) {
+                let { r, logs } = await run({ mode: 'single', funGetUrl })
+                assert.strict.equal(r.e, 'invalid return of opt.funGetUrl: must be a non-empty string or null in funGetUrl(fpHtml)\n')
+                assert.strict.deepStrictEqual(logs, []) //無外部原錯誤
+            }
+            assert.strict.equal(env.launches.length, 0)
+            assert.strict.deepStrictEqual(fs.readdirSync(fdTest), ['blocker'])
+        })
+    }
+
+    it('funGetUrl回傳null -> 改以setContent載入', async function() {
+        let { r } = await run({ mode: 'single', funGetUrl: async () => null })
+        assert.strict.equal(r.ok, true, r.e)
+        assert.strict.deepStrictEqual([env.launches[0].calls.setContent, env.launches[0].calls.goto], [1, 0])
+    })
+
     it('writeError寫錯誤檔失敗 -> 附記為固定訊息(錯誤類型 代碼), 不含路徑; 原錯誤交funLog', async function() {
         env.cfg.fail = { screenshot: true }
         let fdErr = path.join(fdTest, 'blocker', 'MARK-ERR-1105')
@@ -217,6 +316,13 @@ describe('unit-diagSteps', function() {
         assert.strict.equal(logs[1].label, 'w-html2png: write error file failed')
         assert.strict.equal(logs[1].safe.step, 'write error file')
         assert.strict.equal(logs[1].detail.message.startsWith(`${logs[1].safe.errCode}: `), true, logs[1].detail.message) //原錯誤交funLog(其引號內之路徑經wsemi遮罩)
+    })
+
+    it('未給funLog而寫錯誤檔失敗 -> 診斷寫於console.warn', async function() {
+        //spec: 規則R23: 未給opt.funLog時每個失敗之步驟皆以console.warn輸出
+        env.cfg.fail = { screenshot: true }
+        let { cons } = await run({ mode: 'single', writeError: true, fdErr: path.join(fdTest, 'blocker', 'x'), funLog: undefined })
+        assert.strict.deepStrictEqual(cons.filter((v) => v[1] === 'w-html2png: write error file failed').map((v) => v[0]), ['warn'])
     })
 
     it('逾時之訊息寫錯誤檔失敗 -> 附記為固定訊息(錯誤類型 代碼), 不含路徑', async function() {

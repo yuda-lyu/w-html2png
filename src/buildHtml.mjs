@@ -42,7 +42,7 @@ let tpl = `
  *
  * 模板只掃描一次，替換值以函式回傳，故內容中之`$&`、`$'`、`` $` ``、`$$`不會被當成特殊樣式，已填入之內容亦不會再被掃描(內容含`{cExecJsPost}`等字樣時逐字保留)
  *
- * 限制：execJsHead與execJsPost以inline之script插入，內容不得含字面`</script>`(或`<!--`接`<script`)
+ * 限制：execJsHead與execJsPost以inline之script插入，內容不得含`</script`(不分大小寫，其後為空白、`/`或`>`者皆會結束該段程式；或`<!--`接`<script`)，請寫成`<\/script`
  * stylesHead與scriptsHead之網址以屬性值逸出(&<>"'`)後插入，請給原始網址(勿先行HTML逸出)
  *
  * @param {Object} [opt={}] 輸入設定物件

@@ -8,6 +8,7 @@ import errToMsg from '../src/errToMsg.mjs'
 import runChild from './tools/child.mjs'
 import { setBinEnv } from './tools/binEnv.mjs'
 import { settledRun } from './tools/settledRun.mjs'
+import { installFake } from './tools/fakeChromium.mjs'
 
 
 //規則R6: reject一律字串且保留原因、去除ANSI、寫錯誤檔失敗不覆蓋原因; 規則R15: 給executablePath時不限平台
@@ -49,14 +50,29 @@ describe('unit-errors', function() {
         assert.strict.equal(errToMsg(Symbol('s')), 'Symbol(s)')
     })
 
-    it('unexpected input (Symbol in stylesHead) still rejects with a string', async function() {
+    it('Symbol in stylesHead: the whole key is ignored and the page is still drawn', async function() {
         let fpDummy = path.join(fdTest, 'dummy2.exe')
         fs.writeFileSync(fpDummy, 'x')
-        let err = null
-        await WHtml2png(100, 50, 1, '<div>x</div>', { executablePath: fpDummy, retry: 1, stylesHead: [Symbol('x')] }).catch((e) => {
-            err = e
+        let pages = []
+        let env = installFake({
+            pid: null,
+            screenshot: (pg) => {
+                pages.push(pg.html)
+                return Buffer.from('fake-png')
+            },
         })
-        assert.strict.equal(typeof err, 'string')
+        try {
+            for (let stylesHead of [[], ['a.css'], [Symbol('x')], ['a.css', Symbol('x')]]) {
+                await WHtml2png(100, 50, 1, '<div>x</div>', { executablePath: fpDummy, retry: 1, stylesHead })
+            }
+        }
+        finally {
+            env.restore()
+        }
+        assert.strict.equal(pages.length, 4)
+        assert.strict.equal(pages[1].includes('a.css'), true) //對照: 有效之stylesHead確有插入
+        assert.strict.equal(pages[2], pages[0])
+        assert.strict.equal(pages[3], pages[0])
     })
 
     it('rejectOnPageError: page errors are kept when waiting fails', async function() {

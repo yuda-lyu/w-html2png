@@ -9,10 +9,11 @@
 - Node 被強制終止時 Chrome 行程樹可能成孤兒(playwright 只靠 exit handler)。
 - 下載使用 Node 全域 fetch,預設不讀 HTTP(S)_PROXY(Node 24 可設 `NODE_USE_ENV_PROXY=1`)。
 - 解壓依賴 Windows 內建 `%SystemRoot%\System32\tar.exe`(bsdtar)。
-- alive 之「瀏覽器層錯誤→關閉本世代→重試成功」路徑以讀碼與單元結構保證,未以殺 chrome 行程之方式實測(會干擾平行之其他測試)。
+- alive 之「瀏覽器層錯誤→作廢本世代→重試或下一次呼叫成功」路徑以假瀏覽器測試(`test/unit-aliveFake.test.mjs`),未以殺 chrome 行程之方式實測(會干擾平行之其他測試)。
 
 ## 破壞性/行為變更紀錄
 
+- (hp1762,2026-12-29,晚於 1.0.135)①四個陣列鍵含任一無效元素時整個鍵改用 `[]`,空白元素略過(原字串化後插入,或以 `TypeError` 之原訊息 reject;R24);②`opt.funGetUrl` 回傳非空字串與 `null` 以外之值時以固定訊息歸因於 `funGetUrl` 且不啟動瀏覽器(R23);③`opt.fdHtml`、`opt.fdErr` 於 Windows 上含保留名或以點、空白結尾之路徑段時 reject(R24);④alive 之瀏覽器層錯誤不論是否還有重試次數皆作廢該瀏覽器,且不再中斷使用中之其他呼叫(R12);⑤`WHtml2png.close()` 使等待重試者立即結束而保留原錯誤,於 `onTrace` 回呼內呼叫者亦不再啟動瀏覽器或開頁(R12);⑥`opt` 於呼叫當下一次讀完(R24);⑦html 暫存檔寫到一半失敗者亦刪除(R5);⑧頁面已關閉後才逾時者不重複關閉、不發 `page-close` 事件(R17);⑨常駐瀏覽器斷線時清除閒置計時器(R12);⑩html 暫存檔遇 `EEXIST` 時 `opt.funLog` 之細節改為 wsemi 之固定訊息,代碼與對外訊息不變。有效輸入之輸出圖不變;公開簽章不變。README〈Notes〉〈Breaking changes〉。
 - (hp1365,2026-12-19)①`opt.executablePath` 給了非字串改為 reject(原靜默用自帶瀏覽器);②`opt.fdHtml`、`opt.fdErr` 給了無效值改為 reject(原靜默改預設並寫入工作目錄);③`opt` 只讀一般物件之自有屬性,非一般物件之 `opt` 讀安全相關之鍵時 reject;④`retry` 只收 1~4294967295 之整數或其字串,`Infinity`、`'1e999'`、十六進位字串、超界值改用預設 3(原成為極大次數);⑤stylesHead/scriptsHead 網址以屬性值逸出(原直接置入);⑥強制結束瀏覽器之 `taskkill` 逾時即一併終止(原放任續跑);⑦新增 `opt.debug`。有效輸入之輸出圖不變;公開簽章不變。R24;README〈Notes〉〈Breaking changes〉。
 - (h2p1105,2026-12-12)①`width`、`height`、`scale` 與其組合有上限(R21 規則 2):超過者於啟動瀏覽器前 reject `invalid <名稱>: must be at most <上限>`,不再得 Playwright 之原錯誤或卡至逾時;②截圖以外之各步驟失敗亦以固定訊息 `<步驟> failed (<errType>[ <errCode>]) in <anchor>` reject,原錯誤只交 `opt.funLog`;未給 `opt.funLog` 時每個失敗之步驟皆 `console.warn(label, safe)`;寫錯誤檔、刪 html 暫存檔失敗之附記只含錯誤類型與代碼(R23 規則 4);③`opt.rejectOnPageError: true` 時限時內未 `load` 之頁面視為該次失敗(`waitPageSettled failed (no-load)`),依 `retry` 重試(R18 規則 3);未給者不變;④alive 之 context 釋放與頁面補關改於 `finally`、`getContext` 於建 context 後再比對世代(R20 已知限制④⑤收尾);⑤限時後一律移除斷線監聽(R17 規則 6)。有效輸入之輸出圖不變;公開簽章不變。README〈Notes〉〈頁面完成之判定〉〈尺寸上限〉〈Breaking changes〉。
 - (h2p1079,2026-12-12)①alive 之 context 快取上限 8,逐出最久未用者(R20;`onTrace` 新增 `context-evict`);②`width`、`height`、`scale` 非預期之輸入改取預設(700、400、3),不再 reject(R21;原 `width is not a number`、`width <= 0` 等 6 種訊息移除);③`opt.executablePath` 無效之訊息改為固定字串,不含路徑(R22);④截圖失敗以固定訊息 reject,原錯誤只交新增之 `opt.funLog`(新增 `opt.logDetail`;R23);⑤逾時處置之 `browser-close` 於關閉期間斷線即為 `closed: true`(R17 規則 6)。有效輸入之輸出圖不變。README〈Notes〉。

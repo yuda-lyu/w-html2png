@@ -19,6 +19,7 @@
 - 出圖斷言以語意(PNG、尺寸、非白像素、頁內自檢色)為主,對基準圖用容差比對(通道差>16 之像素數 ≤ 門檻),不逐位元;超容差三聯組落 `./testPending/`。
 - 測試永不連外:需要真 chrome 之出圖測試於 `before` 以 `await setBinEnv('<tag>')`(`test/tools/binEnv.mjs`)取得——以 `bin/chrome` 之分割硬連結建本地鏡像、設 `W_BIN_MIRROR`、`W_BIN_OFFLINE=1`,組放預設快取 `<repo>/bin-cache/`(各測試檔共用,首次解出、之後命中),並先取得校驗一次使 421MB 之雜湊不與出圖重疊;取得邏輯之測試以本機 HTTP(埠 9040 真組、9041 假組)扮 GitHub,竄改／離線等以小型同形假組(`test/tools/fakeBundle.mjs`);在行程內開真 Chrome 之測試檔頂部 `import ./tools/fetchBlock.mjs`,子行程一律預載之。
 - 臨時檔只放 `test/_tmp/<案名>/`,`after` 刪除;不得用 `./tmp/`。
+- JSDoc 之 `@example` 須可直接執行(含匯入):`test/unit-docExample.test.mjs` 自 `src/WHtml2png.mjs` 取出範例原文,本套件以替身供應,於子行程實跑並驗所寫之檔(2026-12-29 hp1762)。
 - 盤點:Grep `deepStrictEqual\(rr, rt\)` 於 `test/` 之出圖案須 0 筆。
 
 ### R15 平台(D-10)
