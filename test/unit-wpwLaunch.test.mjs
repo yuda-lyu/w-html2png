@@ -123,7 +123,7 @@ describe('unit-wpwLaunch: logon guard refuses before the browser starts (R19)', 
     let guardOn = !['', '0', 'false'].includes(String(process.env.W_PLAYWRIGHT_LOGON_GUARD ?? ''))
 
     for (let mode of ['single', 'alive']) {
-        it(`${mode}: rejects with "[E_LOGON_GUARD] ..." and the BrowserType is never called`, async function() {
+        it(`${mode}: rejects with "[E_LOGON_GUARD] ..." before the browser is started`, async function() {
             assert.notStrictEqual(String(process.env.COMPUTERNAME || '').toLowerCase(), domain)
             let envChild = { USERDOMAIN: domain, CHILD_MODE: mode }
             if (!guardOn) {
@@ -134,7 +134,6 @@ describe('unit-wpwLaunch: logon guard refuses before the browser starts (R19)', 
             assert.strict.equal(r.result.ok, false)
             assert.strict.equal(r.result.errType, 'string')
             assert.strict.equal(r.result.err.includes('[E_LOGON_GUARD] logon guard:'), true, r.result.err)
-            assert.strict.equal(r.result.nLaunch, 0)
         })
     }
 

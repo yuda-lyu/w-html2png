@@ -34,6 +34,7 @@ function spawnIdle() {
 
 //installFake, 以setBrowserTypeForTest安裝假BrowserType之launch, 回傳env(env.restore還原); env.cfg為預設行為, 各瀏覽器建立時複製一份(browser.cfg), 可於執行中改動
 //cfg.launch:'ok'|'hang'(hang時launch卡住直到env.launchGate.resolve())|'throw'(launch以錯誤結束, w-playwright依真啟動之規則轉為E_LAUNCH)
+//cfg.prelaunch:'ok'|'gate'(待env.prelaunchGate.resolve()才建立假瀏覽器並計入launches, 代表仍在w-playwright之啟動前置(環境與版本檢查、登入守門讀錯誤次數); w-playwright 1.0.20起換上替身者不執行守門, 故此段時間由替身控制; releaseAll不放行之)
 //cfg.cdp:'ok'|'hang'|'gate'(待browser.gates.cdp放行才返回; browser.onCdp於被呼叫時解決)|'fail1'(第一次以錯誤結束); cfg.pid:'child'(預設, 真實空轉行程)|數字|null(CDP不回browser行程)
 //cfg.close:'ok'|'hang'|'reject'|'slow'(立即斷線, close()待gates.close放行才返回); cfg.newPage:'ok'|'hang'; cfg.pageClose:'ok'|'hang'; cfg.pageWait:'ok'|'hang'(hang時頁內等待卡住, 頁面關閉即以錯誤結束)
 //cfg.nav:'ok'|'gate'(setContent/goto待page.gateNav放行才返回, 代表networkidle尚未到達)
@@ -47,15 +48,16 @@ function installFake(cfg = {}) {
     let restoreSeam = null
     let launchWaiters = []
     let env = {
-        cfg: { launch: 'ok', cdp: 'ok', pid: 'child', close: 'ok', newPage: 'ok', pageClose: 'ok', pageWait: 'ok', load: 'ok', settle: 'ok', screenshot: 'ok', ...cfg },
+        cfg: { prelaunch: 'ok', launch: 'ok', cdp: 'ok', pid: 'child', close: 'ok', newPage: 'ok', pageClose: 'ok', pageWait: 'ok', load: 'ok', settle: 'ok', screenshot: 'ok', ...cfg },
         launches: [],
         launchOpts: [], //替身收到之(合併後)選項, 含launch:'throw'而未建立瀏覽器者
         children: [],
         launchGate: makeGate(),
+        prelaunchGate: makeGate(),
         restore: () => {
             restoreSeam()
         },
-        //waitLaunch, 等到第n個假瀏覽器已建立(替身之launch已被呼叫)才解決: w-playwright於呼叫替身前另有非同步之前置(環境與版本檢查、登入守門開啟時讀錯誤次數), 替身不再於WHtml2png發起啟動之同一tick被呼叫, 依賴「啟動已發起」之時點者以此事件同步(不以延時偵測)
+        //waitLaunch, 等到第n個假瀏覽器已建立(替身之launch已被呼叫)才解決: w-playwright於呼叫替身前另有非同步之前置(環境與版本檢查), 替身不再於WHtml2png發起啟動之同一tick被呼叫, 依賴「啟動已發起」之時點者以此事件同步(不以延時偵測)
         //pm(選用)為該次出圖之Promise: 其先於替身被呼叫而結束時(如登入守門拒絕), 以含其結果之錯誤reject, 不懸置至測試逾時
         waitLaunch: (n, pm = null) => {
             let pmLaunch = null
@@ -92,25 +94,31 @@ function installFake(cfg = {}) {
         },
     }
 
+    let launch = (opt) => {
+        env.launchOpts.push(opt)
+        if (env.cfg.launch === 'throw') {
+            return Promise.reject(new Error('fake launch failure'))
+        }
+        let browser = new FakeBrowser(env, { ...env.cfg }, opt)
+        env.launches.push(browser)
+        launchWaiters = launchWaiters.filter((w) => {
+            if (env.launches.length >= w.n) {
+                w.resolve(env.launches[w.n - 1])
+                return false
+            }
+            return true
+        })
+        if (browser.cfg.launch === 'hang') {
+            return env.launchGate.pm.then(() => browser)
+        }
+        return Promise.resolve(browser)
+    }
     restoreSeam = wpw.setBrowserTypeForTest({
         launch: (opt) => {
-            env.launchOpts.push(opt)
-            if (env.cfg.launch === 'throw') {
-                return Promise.reject(new Error('fake launch failure'))
+            if (env.cfg.prelaunch === 'gate') {
+                return env.prelaunchGate.pm.then(() => launch(opt))
             }
-            let browser = new FakeBrowser(env, { ...env.cfg }, opt)
-            env.launches.push(browser)
-            launchWaiters = launchWaiters.filter((w) => {
-                if (env.launches.length >= w.n) {
-                    w.resolve(env.launches[w.n - 1])
-                    return false
-                }
-                return true
-            })
-            if (browser.cfg.launch === 'hang') {
-                return env.launchGate.pm.then(() => browser)
-            }
-            return Promise.resolve(browser)
+            return launch(opt)
         },
     })
 

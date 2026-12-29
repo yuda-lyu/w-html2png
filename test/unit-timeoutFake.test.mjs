@@ -32,8 +32,6 @@ let mkFn = (fake) => {
     return f
 }
 let isAlive = (child) => child.exitCode === null && child.signalCode === null
-//guardOn, w-playwright之執行期登入守門是否開啟(其README: 未設、''、'0'、'false'為關): 開啟時啟動前置含子行程讀取錯誤次數, 假時鐘推進之逾時必先於替身被呼叫
-let guardOn = !['', '0', 'false'].includes(String(process.env.W_PLAYWRIGHT_LOGON_GUARD ?? ''))
 
 
 describe('unit-timeoutFake', function() {
@@ -594,7 +592,7 @@ describe('unit-timeoutFake', function() {
             assert.strict.equal(b.calls.close, 1)
         })
 
-        //spec(R17之5、R19): 啟動經w-playwright, 其前置(環境、版本檢查、登入守門讀取錯誤次數)期間替身尚未被呼叫; 逾時或close()落在此期間, 處置同「啟動中」: 不等待, 啟動完成後關閉, 不開頁
+        //spec(R17之5、R19): 啟動經w-playwright, 其前置(環境、版本檢查、登入守門讀取錯誤次數)期間瀏覽器尚未建立(以cfg.prelaunch之閘門重現); 逾時或close()落在此期間, 處置同「啟動中」: 不等待, 啟動完成後關閉, 不開頁
         let tracerAt = (tr, at) => (e) => {
             if (e.type === 'timeout') {
                 at.n = env.launches.length //逾時當下替身被呼叫之次數
@@ -603,6 +601,7 @@ describe('unit-timeoutFake', function() {
         }
 
         it('alive: 逾時落在w-playwright之啟動前置: 不等待, 其後啟動完成即於背景關閉, 不開頁; 下一次呼叫另啟新瀏覽器', async function() {
+            env.cfg.prelaunch = 'gate'
             env.cfg.launch = 'hang'
             let tr = makeTracer()
             let at = { n: null }
@@ -611,9 +610,8 @@ describe('unit-timeoutFake', function() {
             await tick(1000)
             let r = await pm
             assert.strict.equal(r.e, 'timeout[1000ms] in strategy.acquire (browser will be closed after launch)')
-            if (guardOn) {
-                assert.strict.equal(at.n, 0) //登入守門開啟時, 逾時確實落在替身被呼叫之前
-            }
+            assert.strict.equal(at.n, 0) //逾時確實落在瀏覽器建立之前
+            env.prelaunchGate.resolve() //前置完成, 才開始啟動
             let b = await env.waitLaunch(1)
             env.launchGate.resolve() //啟動完成
             await b.onClose.pm //被要求關閉
@@ -626,6 +624,7 @@ describe('unit-timeoutFake', function() {
         })
 
         it('single: 逾時落在w-playwright之啟動前置: 其後啟動完成之瀏覽器立即釋放, 不開頁', async function() {
+            env.cfg.prelaunch = 'gate'
             env.cfg.launch = 'hang'
             let tr = makeTracer()
             let at = { n: null }
@@ -634,9 +633,8 @@ describe('unit-timeoutFake', function() {
             await tick(1000)
             let r = await pm
             assert.strict.equal(r.e, 'timeout[1000ms] in strategy.acquire')
-            if (guardOn) {
-                assert.strict.equal(at.n, 0)
-            }
+            assert.strict.equal(at.n, 0)
+            env.prelaunchGate.resolve()
             let b = await env.waitLaunch(1)
             env.launchGate.resolve() //啟動完成: 登記釋放函數時已逾時, 立即釋放
             assert.strict.equal((await tr.wait('browser-close')).closed, true)
@@ -646,15 +644,15 @@ describe('unit-timeoutFake', function() {
         })
 
         it('alive(未給timeout): WHtml2png.close()落在w-playwright之啟動前置: 啟動完成後關閉, 該呼叫不開頁、不重試', async function() {
+            env.cfg.prelaunch = 'gate'
             env.cfg.launch = 'hang'
             let tr = makeTracer()
             let pm = settle(call({ retry: 3, onTrace: tr.onTrace }))
             await tr.wait('step', (e) => e.step === 'strategy.acquire')
             let launchesAtClose = env.launches.length
             let pmClose = WHtml2png.close()
-            if (guardOn) {
-                assert.strict.equal(launchesAtClose, 0) //close()確實落在替身被呼叫之前
-            }
+            assert.strict.equal(launchesAtClose, 0) //close()確實落在瀏覽器建立之前
+            env.prelaunchGate.resolve()
             let b = await env.waitLaunch(1)
             env.launchGate.resolve()
             await pmClose
