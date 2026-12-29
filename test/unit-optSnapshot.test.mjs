@@ -125,6 +125,7 @@ describe('unit-optSnapshot', function() {
                     onTrace: (e) => es2.push(e),
                     funLog: (label) => logs2.push(label),
                     funGetUrl: () => 'http://127.0.0.1/other',
+                    funRetry: () => es2.push('funRetry'),
                     rejectOnPageError: true,
                 })
             })
@@ -196,7 +197,7 @@ describe('unit-optSnapshot', function() {
 
     it('JSDoc所列之各鍵於呼叫返回前各讀恰一次, 其後不再讀', async function() {
         let keys = docKeys()
-        assert.strict.equal(keys.length, 19, keys.join()) //前提: 樣式確實取得全部選項
+        assert.strict.equal(keys.length, 20, keys.join()) //前提: 樣式確實取得全部選項
         let vs = { retry: 1, funLog: () => {} }
         let n = {}
         let opt = {}

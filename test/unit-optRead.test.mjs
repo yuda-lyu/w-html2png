@@ -236,6 +236,7 @@ describe('unit-optRead', function() {
             ['funPageWait', 'x-fun', 'a function, using default null'],
             ['rejectOnPageError', 'true', 'a boolean, using default false'],
             ['retry', 'x-retry', 'an integer from 1 to 4294967295, using default 3'],
+            ['funRetry', 'x-fun', 'a function, using default null'],
             ['timeout', -1, 'a positive number not greater than 2147483647, using default null'],
             ['writeError', 'y', 'a boolean, using default false'],
         ]

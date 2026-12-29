@@ -2,6 +2,7 @@ import './tools/fetchBlock.mjs'
 import fs from 'fs'
 import path from 'path'
 import assert from 'assert'
+import wpw from 'w-playwright'
 import WHtml2png from '../src/WHtml2png.mjs'
 import { installFake, makeTracer, FAKE_STEP_ERROR } from './tools/fakeChromium.mjs'
 
@@ -118,6 +119,30 @@ describe('unit-diagSteps', function() {
         env.restore()
     })
 
+    it('alive: 同時之呼叫共用一次失敗之啟動時, 原錯誤各交各的funLog一次', async function() {
+        env.cfg.fail = { launch: true }
+        let rs = await Promise.all([1, 2, 3].map(() => run({ mode: 'alive' })))
+        assert.strict.equal(env.launchOpts.length, 1) //前提: 共用同一次啟動
+        for (let { r, logs } of rs) {
+            assert.strict.equal(r.e, '[E_LAUNCH] browser launch failed in strategy.acquire\n')
+            assert.strict.equal(logs.length, 1)
+            assertLog(logs[0], 'launch browser')
+        }
+    })
+
+    it('啟動期間已逾時被放棄者, 其後啟動失敗不輸出診斷(其結果不採用)', async function() {
+        env.cfg.prelaunch = 'gate'
+        env.cfg.fail = { launch: true }
+        let { r, logs } = await run({ mode: 'single', timeout: 100 })
+        assert.strict.equal(r.e, 'timeout[100ms] in strategy.acquire') //前提: 於啟動期間逾時
+        env.prelaunchGate.resolve()
+        for (let i = 0; i < 5; i++) {
+            await new Promise((resolve) => setImmediate(resolve))
+        }
+        assert.strict.equal(env.launchOpts.length, 1) //前提: 啟動已以失敗結束
+        assert.strict.deepStrictEqual(logs, [])
+    })
+
     for (let mode of ['single', 'alive']) {
 
         for (let s of sites) {
@@ -137,6 +162,59 @@ describe('unit-diagSteps', function() {
             })
 
         }
+
+        it(`${mode}: 啟動瀏覽器失敗 -> reject仍為'[E_LAUNCH] …'之固定訊息, Playwright原錯誤只交funLog`, async function() {
+            env.cfg.fail = { launch: true }
+            let { r, logs, cons } = await run({ mode })
+            assert.strict.equal(r.e, '[E_LAUNCH] browser launch failed in strategy.acquire\n') //R23: 對外不變
+            assertNoSecret(r.e)
+            assert.strict.equal(logs.length, 1)
+            assertLog(logs[0], 'launch browser')
+            assert.strict.deepStrictEqual(cons, [])
+        })
+
+        it(`${mode}: 啟動後之掛鉤(wpw.onBrowserCreated)失敗 -> reject為固定訊息, 掛鉤之原錯誤亦只交funLog`, async function() {
+            let off = wpw.onBrowserCreated(() => {
+                throw new Error(FAKE_STEP_ERROR('hook'))
+            })
+            try {
+                let { r, logs, cons } = await run({ mode })
+                assert.strict.equal(r.e, '[E_LAUNCH_HOOK] browser launch hook failed in strategy.acquire\n')
+                assert.strict.equal(logs.length, 1)
+                assertLog(logs[0], 'launch browser')
+                assert.strict.deepStrictEqual(cons, [])
+            }
+            finally {
+                off()
+            }
+        })
+
+        it(`${mode}: 啟動前即被w-playwright拒絕(環境不支援, 沒有原錯誤) -> reject為固定訊息, 不輸出診斷`, async function() {
+            let keep = process.env.SELENIUM_REMOTE_URL
+            process.env.SELENIUM_REMOTE_URL = 'http://127.0.0.1:9/' //w-playwright於啟動之前即以E_ENV拒絕, 不連線
+            let x = null
+            try {
+                x = await run({ mode })
+            }
+            finally {
+                if (keep === undefined) {
+                    delete process.env.SELENIUM_REMOTE_URL
+                }
+                else {
+                    process.env.SELENIUM_REMOTE_URL = keep
+                }
+            }
+            assert.strict.equal(x.r.e, '[E_ENV] unsupported environment: SELENIUM_REMOTE_URL in strategy.acquire\n')
+            assert.strict.equal(env.launchOpts.length, 0) //前提: 未走到啟動
+            assert.strict.deepStrictEqual([x.logs, x.cons], [[], []])
+        })
+
+        it(`${mode}: 啟動瀏覽器失敗而未給funLog -> console只有固定詞彙與安全摘要, 不輸出原錯誤`, async function() {
+            env.cfg.fail = { launch: true }
+            let { r, cons } = await run({ mode, funLog: undefined })
+            assert.strict.equal(r.e, '[E_LAUNCH] browser launch failed in strategy.acquire\n')
+            assert.strict.deepStrictEqual(cons, [['warn', 'w-html2png: launch browser failed', { step: 'launch browser', attempt: 1, errType: 'Error' }]])
+        })
 
         it(`${mode}: 截圖與page.close()皆失敗 -> 兩行皆為固定訊息, page.close()之原錯誤亦不入reject`, async function() {
             env.cfg.fail = { screenshot: true, pageClose: true }

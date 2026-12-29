@@ -10,9 +10,9 @@
 
 | 檔 | 內容 | 條號或節 |
 |---|---|---|
-| `rulebook_page.md` | 頁面之組成、載入與輸入參數 | R1、R7、R11、R18、R21、R24 |
-| `rulebook_error.md` | 錯誤與診斷出口 | R5、R6、R22、R23 |
+| `rulebook_page.md` | 頁面之組成、載入、完成之判定與輸入參數 | R1、R7、R11、R18、R21、R24 |
+| `rulebook_error.md` | 錯誤、診斷出口與重試之判定 | R5、R6、R22、R23、R26 |
 | `rulebook_bins.md` | Chrome 之取得與外部執行檔 | R2、R3、R10、R13、R14、R16 |
-| `rulebook_browser.md` | 瀏覽器之啟動、常駐、逾時與 context | R12、R17、R19、R20 |
+| `rulebook_browser.md` | 瀏覽器之啟動、常駐、逾時與 context | R12、R17、R19、R20、R25 |
 | `rulebook_build.md` | 打包、建置、測試寫法與平台 | R4、R8、R9、R15 |
 | `rulebook_known.md` | 套件層之已知限制、破壞性/行為變更紀錄 | 〈已知限制〉、〈破壞性/行為變更紀錄〉 |

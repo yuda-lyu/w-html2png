@@ -8,7 +8,7 @@ import WHtml2png from '../src/WHtml2png.mjs'
 import { installFake, makeTracer } from './tools/fakeChromium.mjs'
 
 
-//規則R20: alive模式之常駐context(依deviceScaleFactor分快取)有上限8, 超過即逐出最久未用者並關閉之; 被逐出者若有進行中之呼叫, 待其結束才關閉(不影響進行中之請求)
+//規則R20: alive模式之常駐context(各deviceScaleFactor合計)有上限8, 超過即逐出最久未用者並關閉之; 被逐出者若有進行中之呼叫, 待其結束才關閉(不影響進行中之請求); 每個context同時只供一個呼叫使用見unit-ctxExclusive(規則R25)
 //以假playwright瀏覽器記錄各context之deviceScaleFactor與是否已關閉; 同步一律以opt.onTrace事件或假頁面之操作紀錄, 不以延時偵測
 let fdTest = path.resolve('./test/_tmp/ctxLimit')
 let html = '<div>x</div>'
@@ -105,7 +105,7 @@ describe('unit-ctxLimit', function() {
         //全程同一個常駐瀏覽器(逐出不重啟瀏覽器), 且每個已關閉之context皆無開著之頁面
         assert.strict.equal(env.launches.length, 1)
         for (let c of b.contexts.filter((v) => v.closed)) {
-            assert.strict.equal(c.pages.every((pg) => pg.closed), true)
+            assert.strict.equal(c.pgs.every((pg) => pg.closed), true)
         }
     })
 
@@ -146,9 +146,9 @@ describe('unit-ctxLimit', function() {
         assert.strict.equal(env.launches.length, 1)
     })
 
-    it('同一context之多個呼叫並行時, 須全部結束才關閉被逐出者', async function() {
+    it('同一scale之多個呼叫並行而其context皆被逐出時, 各待其呼叫結束才關閉', async function() {
 
-        //A1、A2: 同一scale並行, 皆卡在頁內等待
+        //A1、A2: 同一scale並行, 皆卡在頁內等待, 各用各的context(R25)
         let tr1 = makeTracer()
         let tr2 = makeTracer()
         let pm1 = settle(call(scales[0], { onTrace: tr1.onTrace, funPageWait: mkFn('gate') }))
@@ -156,25 +156,32 @@ describe('unit-ctxLimit', function() {
         await tr1.wait('step', (e) => e.step === 'funPageWait')
         await tr2.wait('step', (e) => e.step === 'funPageWait')
         let b = env.launches[0]
-        let ctxA = ctxOf(b, scales[0])[0]
-        assert.strict.equal(ctxOf(b, scales[0]).length, 1) //並行之同scale共用同一context
-        for (let i = 1; i <= CTX_MAX; i++) {
-            let r = await settle(call(scales[i]))
-            assert.strict.equal(r.ok, true, r.e)
-        }
-        let [pg1, pg2] = b.pages.filter((v) => v.ctx === ctxA)
+        let ctxs = ctxOf(b, scales[0])
+        assert.strict.equal(ctxs.length, 2)
 
-        //放行其一(頁面與呼叫之對應不定, 以先結束者為準): 另一個仍進行中, 不關閉
-        pg1.gateWait.resolve()
+        //其餘8個scale依序出圖: 第7、8個時依序逐出上列二者(使用中而延後關閉)
+        let evicts = []
+        for (let i = 1; i <= CTX_MAX; i++) {
+            let tr = makeTracer()
+            let r = await settle(call(scales[i], { onTrace: tr.onTrace }))
+            assert.strict.equal(r.ok, true, r.e)
+            evicts.push(...tr.of('context-evict').map((e) => [i, e.scale, e.busy]))
+        }
+        assert.strict.deepStrictEqual(evicts, [[7, scales[0], true], [8, scales[0], true]])
+        assert.strict.deepStrictEqual(ctxs.map((c) => c.closed), [false, false])
+
+        //放行其一(頁面與呼叫之對應不定, 以先結束者為準): 只關閉其所用者
+        ctxs[0].pgs[0].gateWait.resolve()
         let r1 = await Promise.race([pm1, pm2])
         assert.strict.equal(r1.ok, true, r1.e)
-        assert.strict.equal(ctxA.closed, false)
+        assert.strict.deepStrictEqual(ctxs.map((c) => c.closed), [true, false])
 
-        //放行另一個: 全部結束才關閉
-        pg2.gateWait.resolve()
+        //放行另一個
+        ctxs[1].pgs[0].gateWait.resolve()
         let rs = await Promise.all([pm1, pm2])
         assert.strict.deepStrictEqual(rs.map((r) => r.ok), [true, true], JSON.stringify(rs))
-        assert.strict.equal(ctxA.closed, true)
+        assert.strict.deepStrictEqual(ctxs.map((c) => c.closed), [true, true])
+        assert.strict.equal(openScales(b).length, CTX_MAX)
     })
 
     it('被逐出之使用中context, 其呼叫以失敗結束(截圖失敗)時亦於結束後關閉', async function() {
@@ -256,6 +263,23 @@ describe('unit-ctxLimit', function() {
         assert.strict.equal(rA.ok, true, rA.e)
         assert.strict.equal(env.launches.length, 1)
         assert.strict.equal(b.calls.newContext, 2)
+    })
+
+    it('context建立失敗者不占名額: 尚在取得同一瀏覽器之另8個呼叫(恰為上限)各建一個, 皆不逐出', async function() {
+        env.cfg.newContext = 'reject1'
+        env.cfg.cdp = 'gate'
+        let tr = makeTracer()
+        let pms = scales.slice(0, CTX_MAX).map((s) => settle(call(s, { timeout: 60000, onTrace: tr.onTrace })))
+        let b = await env.waitLaunch(1, pms[0])
+        await b.onCdp.pm //前提: 8個呼叫皆等待pid中, 尚未建立context
+        let rB = await settle(call(scales[CTX_MAX]))
+        assert.strict.equal(rB.e, 'browser.newContext() failed (Error) in strategy.acquire\n')
+        b.gates.cdp.resolve()
+        for (let r of await Promise.all(pms)) {
+            assert.strict.equal(r.ok, true, r.e)
+        }
+        assert.strict.equal(b.calls.newContext, CTX_MAX + 1) //前提: 失敗者1個, 其後8個皆建於同一瀏覽器
+        assert.strict.deepStrictEqual(tr.of('context-evict'), []) //R20第3點: 失敗之項已移除, 未超過上限
     })
 
     //spec: R12第3點: 已作廢者只登記至關閉完成為止, 其後不再保留該瀏覽器(長駐行程不因反覆之瀏覽器層錯誤而累積)

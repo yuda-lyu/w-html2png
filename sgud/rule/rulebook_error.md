@@ -62,4 +62,21 @@
   - 盤點:Grep `diag\(` 於 `src/` 4 筆(`failed`、`writeErrFile`、`removeHtml`、proc 之 `.catch`);Grep `failed\(c|toFixed\(c` 於 `src/` 為上表各站點;Grep `errToMsg\(err\)|\$\{err\}` 於 `exec` 之 `earrs.push` 須 0 筆。
   - 預設(未給 `opt.funLog`)時每個失敗之步驟皆 `console.warn(label, safe)`(h2p1079 只截圖一處);重試時每次嘗試各一次;已被逾時放棄之嘗試不輸出。
   - 測試:`test/unit-diagSteps.test.mjs`(43 案,2026-12-29 hp1762;h2p1105 時 29 案;假瀏覽器 `cfg.fail` 依步驟注入含假憑證、假路徑、協定字樣之錯誤〔`FAKE_STEP_ERROR`〕:reject 全等固定訊息且不含任一字樣、`funLog` 恰一次且 safe 全等 `{ step, attempt: 1, errType }`、detail 含原錯誤而網址帳密已遮、console 無輸出);修前以 HEAD 之 src 跑:27 紅 2 綠(綠者為 h2p1079 已改之截圖兩案)。
+- 規則 5(2026-12-30 hp1975,主控定案):**啟動失敗之原錯誤**亦經同一診斷出口交出。
+  - 機制:`launchBrowser` 傳給 w-playwright 之 `funLog` 只收 `launch-error`、`hook-error` 之細節,登記於模組層 `launchCauses`(WeakMap:固定詞彙錯誤 → 原錯誤);`toFixed` 遇已登記者以 `failed(c, 'launch browser', 原錯誤)` 輸出(label `w-html2png: launch browser failed`),reject 仍為 `[code] 說明`。
+  - alive 之並發呼叫共用一次啟動者,各呼叫各交自己之 `opt.funLog` 一次。未給 `opt.funLog` 者 `console.warn` 只印標籤與安全摘要。w-playwright 未交原錯誤者(登入守門、環境變數等啟動前即拒者)不輸出。逾時後才失敗之啟動不輸出(`c.cancelled`)。
+  - 盤點:Grep `launchCauses` 於 `src/`:定義、`launchBrowser` 之登記、`toFixed` 之查詢(其餘為註解)。
+  - 測試:`test/unit-diagSteps.test.mjs`(兩模式 × 有無 `funLog`、啟動後之掛鉤失敗、啟動前即被拒而沒有原錯誤、並發共用一次啟動、逾時後才失敗)。
 - 測試:`test/unit-diagScreenshot.test.mjs`(假瀏覽器之截圖錯誤含假憑證、假路徑、協定字樣:single/alive 之 reject 全等固定訊息且不含任一字樣;`funLog` 恰一次、label／safe 全等、detail 含原錯誤而網址帳密已遮;未給 `funLog` 時 console 恰一筆 `['warn', label, safe]`;錯誤檔同 reject;`retry: 2` 之兩次嘗試各一次;截圖成功時兩者皆無輸出且截圖選項為 `{ timeout: 60000 }`;`logDetail: true` 而未給 `funLog` 時 console 恰一筆 `['warn', label, 細節]`(以細節取代安全摘要)、細節含原錯誤而網址帳密已遮、reject 仍為固定訊息;已逾時被放棄之嘗試其後截圖失敗時 reject 仍為逾時訊息、`funLog` 與 console 皆無輸出;共用語料〔wsemi 之診斷語料,dspec D5〕之 wire 案中適用本站路徑之 4 案 T07(字串)、K09(含憑證鍵之物件)、P01(存取器屬性不得被執行)、C01(系統錯誤碼 `ECONNREFUSED`／`EAI_AGAIN`／`E2BIG`)經真實截圖呼叫點:細節經語料之 `verify` 判定、reject 為 `page.screenshot() failed (<errType>[ <errCode>]) in fun(page)` 且不含語料之秘密字樣;其餘 19 案以已登錄之秘密來源為前提〔T01、K01、V02、E01、E07、S07、O01;本站未宣告〕、依宣告之 `codes`／`types`〔C14〕、餵入含外來鍵之安全摘要〔O15;本站之安全摘要由程式以固定鍵組成〕或測本站未用之函數〔`maskDiagErr` 之 R01～R12 6 案、`genDiagFunLog` 之 A01／A07／A11、`getDiagSecrets` 之 U22〕,不適用)。
+
+### R26 失敗後是否再試可由呼叫端判定:`opt.funRetry`(2026-12-30 hp1975,使用端回饋)
+- 來源:呼叫端已知再試也不會成功之失敗(如頁面內判定內容錯誤),原須等完全部重試才得到拒絕。
+- 規則(單一擁有者 `src/WHtml2png.mjs` 之 `isGiveUp`,於 `proc` 判定是否為最後一次處呼叫):
+  1. **形式**:`opt.funRetry(err, { attempt, retry })`,同步呼叫;`err` 為該次若即刻結束時之 reject 字串(對外之訊息,不含 Playwright 或檔案系統之原錯誤與路徑),`attempt` 為剛失敗者之次序(自 1 起),`retry` 為總次數。
+  2. **恰回傳 `false`** 才停止:立即以該次之失敗 reject,不等 5 秒。其他值(含 Promise、`0`、`undefined`)與拋錯皆視為繼續重試;回傳之 Promise 被拒絕者忽略。
+  3. **不詢問**:沒有剩餘次數、已被 `WHtml2png.close()` 中止、出圖成功。
+  4. **不影響收尾**:逾時之處置(R17)與瀏覽器層錯誤之作廢(R12)皆於詢問之前執行,不論回傳為何;回呼內隨即再出圖者因此不取用故障之瀏覽器。回傳之 Promise 只掛模組層之 `ignoreErr`,永不完成者亦不保留該次呼叫之內容(R17 第 7 點)。
+  5. 未給或非函數者與原行為相同(次數與間隔)。
+- 名稱:自有套件之既有寫法不一(wsemi `pmRetry` 之 `shouldRetry(r, n)`、w-conver-hapi 之 `canRetry`),無共同慣例,依本套件回調皆以 `fun` 起首之寫法命名。
+- 盤點:Grep `isGiveUp\(` 於 `src/` 1 筆(`proc`);Grep `funRetry\(` 於 `src/` 之呼叫 1 筆(`isGiveUp`)。
+- 測試:`test/unit-funRetry.test.mjs`(假瀏覽器＋假時鐘);R24 之無效值與快照見 `unit-optRead`、`unit-optSnapshot`。
