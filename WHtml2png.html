@@ -87,7 +87,7 @@ alive模式之每個context(依scale即deviceScaleFactor建立)同時只供一�
 之後自快取取得(每行程首次亦校驗, 一檔不符即整組重取); 安裝套件時不下載; 環境變數W_BIN_CACHE、W_BIN_MIRROR、W_BIN_OFFLINE見README〈外部執行檔〉;
 取得chrome永不寫入當前工作路徑(僅opt.fdHtml/opt.fdErr之預設為當前工作路徑下之./_convertTemp)</p>
 <p>opt各鍵於呼叫當下一次讀完, 其後改寫、刪除或加上鍵, 或改寫所給之陣列, 皆不影響該次呼叫</p>
-<p>opt各鍵之無效值處置(規則R24): opt只讀一般物件(原型為Object.prototype或null)之自有屬性; 一般之鍵給了而不屬其種類者視為未給、改用預設(opt.debug為true時警告一次, 有opt.funLog者交之, 否則console.warn);
+<p>opt各鍵之無效值處置(規則R24): opt只讀一般物件(原型為Object.prototype或null)之自有屬性; 一般之鍵(含onTrace、logDetail、funLog)給了而不屬其種類者視為未給、改用預設(opt.debug為true時警告一次, opt.funLog為函數者交之, 否則console.warn);
 executablePath、fdHtml、fdErr屬執行檔路徑與寫入目標, 給了而無效即reject, 不改用其他值; opt非一般物件時讀此三鍵即reject'invalid opt: must be a readable object'</p>
 <p>瀏覽器一律經自有套件w-playwright啟動(不直接依賴playwright/playwright-core; 安裝本套件即帶入w-playwright與其精確釘版之playwright-core):
 每次啟動之命令列恰一個--disable-features(Playwright預設清單＋AutofillAiWalletPrivatePasses), 因Windows上Chromium 153起每啟動一次即以錯誤密碼替目前使用者登入一次(10分鐘10次即鎖帳號), 停用該功能即不發生, 且Chromium對多個--disable-features只取最後一個;
@@ -105,7 +105,7 @@ stylesHead與scriptsHead之網址以屬性值逸出(&amp;&lt;&gt;&quot;'`)後插
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WHtml2png.mjs.html">WHtml2png.mjs</a>, <a href="WHtml2png.mjs.html#line2001">line 2001</a>
+        <a href="WHtml2png.mjs.html">WHtml2png.mjs</a>, <a href="WHtml2png.mjs.html#line2019">line 2019</a>
     </li></ul></dd>
     
 
@@ -600,7 +600,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入引用css程式碼網址陣列，元素須為字串(另收有限數字與URL物件，轉為字串使用)，任一元素不屬者整個視為無效而改用預設，空字串或只有空白之元素略過，預設[]</p></td>
+            <td class="description last"><p>輸入引用css程式碼網址陣列，元素須為字串(另收有限數字與URL物件，前者轉為字串、後者取其href使用)，任一元素不屬者整個視為無效而改用預設，只有一個元素而為空字串者(即[''])亦視為無效，其餘空字串或只有空白之元素略過，預設[]</p></td>
         </tr>
 
     
@@ -640,7 +640,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入引用js程式碼網址陣列，元素規則同opt.stylesHead，預設[]</p></td>
+            <td class="description last"><p>輸入引用js程式碼網址陣列，元素規則同opt.stylesHead(['']亦視為無效)，預設[]</p></td>
         </tr>
 
     
@@ -683,7 +683,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入插入head內執行js程式碼字串或陣列，陣列之元素須為字串(另收有限數字，轉為字串使用)，任一元素不屬者整個視為無效而改用預設，空字串或只有空白者略過，預設''</p></td>
+            <td class="description last"><p>輸入插入head內執行js程式碼字串或陣列，陣列之元素須為字串(另收有限數字，轉為字串使用)，任一元素不屬者整個視為無效而改用預設，陣列只有一個元素而為空字串者(即[''])亦視為無效，其餘空字串或只有空白者略過，預設''</p></td>
         </tr>
 
     
@@ -726,7 +726,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入於dom末插入執行js程式碼字串或陣列，規則同opt.execJsHead，預設''</p></td>
+            <td class="description last"><p>輸入於dom末插入執行js程式碼字串或陣列，規則同opt.execJsHead(['']亦視為無效)，預設''</p></td>
         </tr>
 
     
@@ -1046,7 +1046,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入診斷輸出函數，給予時警告與診斷只交給它(不寫console)，依來源有兩種呼叫：opt.debug為true時之無效值警告為(msg, info)=&gt;{}，msg為固定詞彙之訊息(如'[w-html2png] invalid opt.retry: must be …')，info為{ fn, reason, key }；步驟失敗之診斷為(label, safe, detail)=&gt;{}，label為固定詞彙，safe為安全摘要(step、attempt、errType、errCode)，detail為外部原錯誤(經wsemi遮罩憑證與引號內路徑後之副本)；用於出圖各步驟之失敗(啟動瀏覽器、建立context、開頁、設定視窗大小、載入、funPageWait、截圖、關閉頁面、釋放瀏覽器、寫html暫存檔、寫錯誤檔、刪除html暫存檔，label為'w-html2png: &lt;步驟&gt; failed')，reject與錯誤檔皆為固定訊息'&lt;步驟&gt; failed (錯誤類型[ 代碼])'(如'page.screenshot() failed (Error)'、'context.newPage() failed (Error)'、'write html file for funGetUrl failed (Error ENOTDIR)')，代碼僅於原錯誤帶有系統或Node錯誤碼時附上，啟動瀏覽器失敗者之label為'w-html2png: launch browser failed'而reject仍為'[錯誤碼] 說明'，不含Playwright或Node之原錯誤(使用端之funGetUrl所拋之錯誤與頁面錯誤則保留其訊息並遮罩憑證)；未給時console.warn只輸出label與safe，預設null</p></td>
+            <td class="description last"><p>輸入診斷輸出函數，給予時警告與診斷只交給它(不寫console)，依來源有兩種呼叫：opt.debug為true時之無效值警告為(msg, info)=&gt;{}，msg為固定詞彙之訊息(如'[w-html2png] invalid opt.retry: must be …')，info為{ fn, reason, key }；步驟失敗之診斷為(label, safe, detail)=&gt;{}，label為固定詞彙，safe為安全摘要(step、attempt、errType、errCode)，detail為外部原錯誤(經wsemi遮罩憑證與引號內路徑後之副本)；用於出圖各步驟之失敗(啟動瀏覽器、建立context、開頁、設定視窗大小、載入、funPageWait、截圖、關閉頁面、釋放瀏覽器、寫html暫存檔、寫錯誤檔、刪除html暫存檔，label為'w-html2png: &lt;步驟&gt; failed')，reject與錯誤檔皆為固定訊息'&lt;步驟&gt; failed (錯誤類型[ 代碼])'(如'page.screenshot() failed (Error)'、'context.newPage() failed (Error)'、'write html file for funGetUrl failed (Error ENOTDIR)')，代碼僅於原錯誤帶有系統或Node錯誤碼時附上，啟動瀏覽器失敗者(含啟動前即拒絕之E_ENV、E_PW_VERSION、E_LOGON_GUARD，其detail為w-playwright之該錯誤)之label為'w-html2png: launch browser failed'而reject仍為'[錯誤碼] 說明'，不含Playwright或Node之原錯誤(使用端之funGetUrl所拋之錯誤與頁面錯誤則保留其訊息並遮罩憑證)；未給時console.warn只輸出label與safe，預設null</p></td>
         </tr>
 
     
@@ -1166,7 +1166,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入臨時儲存繪圖用html檔之資料夾位置字串(相對於當前工作路徑)，僅設定opt.funGetUrl時會產生html暫存檔；給了而無效即reject，不論本次是否寫入：非字串或空字串為'invalid opt.fdHtml: must be a non-empty string'，只有空白為'… must be a non-blank string'，含NUL字元為'… must not contain a NUL character'，其中一段只有空白(如'a/ /b')為'… must not contain a blank path segment'，Windows上其中一段為保留名(如con、NUL)或以點、空白結尾者為'… must not contain a name that is reserved on Windows or ends with a dot or space'，預設'./_convertTemp'</p></td>
+            <td class="description last"><p>輸入臨時儲存繪圖用html檔之資料夾位置字串(相對於當前工作路徑)，僅設定opt.funGetUrl時會產生html暫存檔；給了而無效即reject，不論本次是否寫入：非字串或空字串為'invalid opt.fdHtml: must be a non-empty string'，只有空白為'… must be a non-blank string'，含NUL字元為'… must not contain a NUL character'，其中一段只有空白(如'a/ /b')為'… must not contain a blank path segment'，Windows上其中一段為保留名(如con、NUL)或以點、空白結尾者為'… must not contain a name that is reserved on Windows or ends with a dot or space'、最末段以外之名稱含控制字元或&lt;&gt;:&quot;|?<em>者為'… must not contain a parent folder name with control characters or &lt;&gt;:&quot;|?</em>'，預設'./_convertTemp'</p></td>
         </tr>
 
     
@@ -1338,7 +1338,7 @@ testa()
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 07:34:33 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 20:31:16 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
