@@ -122,6 +122,14 @@ describe('unit-wpwLaunch: logon guard refuses before the browser starts (R19)', 
     let domain = 'whtml2png-test-not-local'
     let guardOn = !['', '0', 'false'].includes(String(process.env.W_PLAYWRIGHT_LOGON_GUARD ?? ''))
 
+    //assertLaunchLog, 規則R23規則5: 啟動前即被拒絕者亦記錄恰一則, 細節為該拒絕之錯誤(其訊息同reject字串所帶者)
+    let assertLaunchLog = (res, code) => {
+        assert.strict.equal(res.logs.length, 1, JSON.stringify(res.logs))
+        assert.strict.equal(res.logs[0].label, 'w-html2png: launch browser failed')
+        assert.strict.deepStrictEqual(res.logs[0].safe, { step: 'launch browser', attempt: 1, errType: 'Error' })
+        assert.strict.equal(res.err, `[${code}] ${res.logs[0].message} in strategy.acquire\n`)
+    }
+
     for (let mode of ['single', 'alive']) {
         it(`${mode}: rejects with "[E_LOGON_GUARD] ..." before the browser is started`, async function() {
             assert.notStrictEqual(String(process.env.COMPUTERNAME || '').toLowerCase(), domain)
@@ -134,6 +142,16 @@ describe('unit-wpwLaunch: logon guard refuses before the browser starts (R19)', 
             assert.strict.equal(r.result.ok, false)
             assert.strict.equal(r.result.errType, 'string')
             assert.strict.equal(r.result.err.includes('[E_LOGON_GUARD] logon guard:'), true, r.result.err)
+            assertLaunchLog(r.result, 'E_LOGON_GUARD')
+        })
+
+        it(`${mode}: rejects with "[E_PW_VERSION] ..." before the browser is started when playwright-core is another version`, async function() {
+            let r = await runChild(fpChild, { cwd: fdRepo, env: { CHILD_MODE: mode, CHILD_CORE_VERSION: '0.0.1' } })
+            assert.ok(r.result, r.out.slice(-2000))
+            assert.strict.equal(r.result.ok, false)
+            assert.strict.equal(r.result.errType, 'string')
+            assert.strict.equal(r.result.err.includes('[E_PW_VERSION] playwright-core version 0.0.1 does not match'), true, r.result.err)
+            assertLaunchLog(r.result, 'E_PW_VERSION')
         })
     }
 

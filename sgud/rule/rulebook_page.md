@@ -85,7 +85,7 @@
 - 程式須長成:
   - **快照**(2026-12-29 hp1762):`opt` 之全部鍵於進入點一次讀完(`getOptReader('w-html2png', opt, { keys: optKeys })`),陣列與 `URL` 物件於 `core` 之任何等待之前轉為字串陣列;其後呼叫端改寫、刪除或加上之鍵不影響進行中之呼叫。新增選項須同時列入模組層之 `optKeys`,漏列者會於等待之後才讀(`test/unit-optSnapshot.test.mjs` 由 JSDoc 取全部鍵名核對)。
   - `opt` 之各鍵一律經 wsemi `getOptReader` 讀取(只讀一般物件之自有屬性、每鍵只取一次);讀取器只在進入點 `WHtml2png` 建立一個,進入點以之讀 `mode`,再整份交給 `core`。不以 `get(opt, …)` 或 `opt.x` 直接讀選項。
-  - 交給 wsemi 共用函數之設定(`getTrace`、`getDiag`)以 `rd.read` 取自有值組新物件交之,不讓其讀呼叫端之 `opt`(dspec〈輸入參數之檢測機制〉§4)。
+  - 交給 wsemi 共用函數之設定(`getTrace`、`getDiag`)以 `rd` 檢測所得之值組新物件交之,不讓其讀呼叫端之 `opt`(dspec〈輸入參數之檢測機制〉§4)。
   - 安全相關之鍵(`executablePath`、`fdHtml`、`fdErr`)用 `rd.strict`／`rd.strictPath`:給了而無效即 reject,不改用其他值。`undefined`、`null` 視為未給(`executablePath` 之空字串亦同)。
   - 其餘鍵給了而無效改用預設,`opt.debug === true` 時經 `opt.funLog` 或 `console.warn` 警告一次(同一行程同鍵一次)。
 - 站點全集(給了而無效之處置;「非一般物件」指原型非 `Object.prototype` 亦非 `null` 者):
@@ -94,19 +94,20 @@
   |---|---|---|
   | `mode` | `rd.enum` `['single','alive']` | `'single'` |
   | `executablePath` | `rd.strict`(字串) | 非字串 reject `invalid opt.executablePath: must be a string`;字串非既有檔案 reject(R22) |
-  | `fdHtml`、`fdErr` | `rd.strictPath`(`nonBlank`、`winName`) | reject `invalid opt.<鍵>: must be a non-empty string`／`non-blank string`／`must not contain a NUL character`／`must not contain a blank path segment`／(Windows)`must not contain a name that is reserved on Windows or ends with a dot or space`(不論本次是否寫入) |
+  | `fdHtml`、`fdErr` | `rd.strictPath`(`nonBlank`、`winName`) | reject `invalid opt.<鍵>: must be a non-empty string`／`non-blank string`／`must not contain a NUL character`／`must not contain a blank path segment`／(Windows)`must not contain a name that is reserved on Windows or ends with a dot or space`／(Windows,最末段以外)`must not contain a parent folder name with control characters or <>:"\|?*`(不論本次是否寫入) |
   | `modeHeadless` | `rd.enum` `[true,false,'new','shell']` | `'new'` |
-  | `stylesHead`、`scriptsHead` | `readList`(`rd.arr`;元素須為字串、有限數字或 `URL` 物件;單一元素為空字串者亦屬無效) | 任一元素無效即整個鍵改用 `[]`;其餘空字串與只有空白之元素略過 |
-  | `execJsHead`、`execJsPost` | `readJs`(字串視為一個元素,空白者視為沒有程式;陣列同上,元素須為字串或有限數字) | 同上 |
+  | `stylesHead`、`scriptsHead` | `readList`(`rd.arr`;元素須為字串、有限數字或 `URL` 物件〔取檢測時讀得之 `href`,只讀一次,不經 `toString`〕;只有一個元素而為空字串者即 `['']` 亦屬無效) | 任一元素無效即整個鍵改用 `[]`;其餘空字串與只有空白之元素略過 |
+  | `execJsHead`、`execJsPost` | `readJs`(字串視為一個元素,空白者視為沒有程式;陣列同上,元素須為字串或有限數字,`['']` 亦屬無效) | 同上 |
   | `funGetUrl`、`funPageWait` | `rd`(函數) | `null`(不用) |
   | `rejectOnPageError`、`writeError` | `rd`(布林) | `false` |
   | `retry` | `rd.int` `{ use: 'count', min: 1 }`(1~4294967295) | `3` |
   | `funRetry` | `rd`(函數) | `null`(不詢問,用完 `retry` 之次數;R26) |
   | `timeout` | `rd.num` `{ use: 'positive', max: 2147483647 }` 後向上取整 | `null`(不限時) |
-  | `onTrace`、`funLog`、`logDetail` | `rd.read` 取自有值 → wsemi `getTrace`、`getDiag` | 不採用(不另警告) |
+  | `onTrace`、`funLog` | `rd`(函數)→ wsemi `getTrace`、`getDiag` | `null`(不用);`funLog` 之警告改用 `console.warn` |
+  | `logDetail` | `rd`(布林)→ wsemi `getDiag` | `false` |
   | `debug` | `getOptReader` 自讀 | 須為 `true` 才生效 |
 
   `width`、`height`、`scale`、`html` 為位置參數,依 R21。非一般物件之 `opt`:寬鬆之鍵視為未給,讀安全相關之鍵時 reject `invalid opt: must be a readable object`。
 - `retry` 不另設較低之上限:只由使用端程式給定(伺服端之請求不得帶 `retry`)、長重試為合法用法、單次時長以 `opt.timeout` 限制;加上限會把合法整數靜默換成 3。
-- 盤點(於 `src/WHtml2png.mjs`):Grep `get\(opt` 須 0 筆;Grep `rd(\.\w+)?\('` 14 列(含 `rd.read` 2 列與進入點之 `mode` 1 列);Grep `getOptReader\(` 1 筆(進入點);Grep `readJs\('` 2 筆(`execJsHead`、`execJsPost`);Grep `readList\('` 2 筆(`stylesHead`、`scriptsHead`);Grep `optKeys` 3 筆(註解、定義、進入點);Grep `\.enum\('mode'` 1 筆(進入點之 `mode`);Grep `rd\.strict(Path)?\('` 3 筆(`executablePath`、`fdHtml`、`fdErr`),新增寫入目標或執行檔路徑之鍵須用此系。
+- 盤點(於 `src/WHtml2png.mjs`):Grep `get\(opt` 須 0 筆;Grep `rd(\.\w+)?\('` 15 列(含進入點之 `mode` 1 列);Grep `rd\.read\(` 1 筆(`readJs`,用以分辨字串與陣列);Grep `getOptReader\(` 1 筆(進入點);Grep `readJs\('` 2 筆(`execJsHead`、`execJsPost`);Grep `readList\('` 2 筆(`stylesHead`、`scriptsHead`);Grep `optKeys` 3 筆(註解、定義、進入點);Grep `\.enum\('mode'` 1 筆(進入點之 `mode`);Grep `rd\.strict(Path)?\('` 3 筆(`executablePath`、`fdHtml`、`fdErr`),新增寫入目標或執行檔路徑之鍵須用此系。
 - 測試:`test/unit-optRead.test.mjs`(`retry` 以嘗試次數斷言、假時鐘;三個安全鍵之無效值 reject 且未啟動;各一般鍵之警告;單一無效元素之陣列;原型上之鍵不採用;`mode`、`debug` 各讀一次;預設資料夾;字串型 `execJs*`;常駐模式之寬高與閒置關閉;連結形式之 `executablePath` 與 html 暫存檔;陣列元素之規則、路徑段之無效值、`funLog` 收到之兩種形狀)。`test/unit-optSnapshot.test.mjs`(呼叫後改值、刪鍵、加鍵、改寫陣列與 `URL` 物件,各鍵於呼叫返回前各讀一次;假套件根)。`test/unit-timeoutFake.test.mjs`(pid 範圍、結束指令限時)。`test/unit-bundledChrome.test.mjs`(組內 `chrome.exe` 非恰一個之訊息、缺檔訊息列各組名;假套件根)。

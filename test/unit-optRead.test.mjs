@@ -165,6 +165,9 @@ describe('unit-optRead', function() {
             for (let v of ['con', 'sub/NUL', 'out.', 'out ', 'x./y']) {
                 cases.push([v, 'must not contain a name that is reserved on Windows or ends with a dot or space'])
             }
+            for (let v of ['a<b/c', 'a|b/c/d']) { //最末段以外之名稱含Windows不接受之字元: 該資料夾無從建立
+                cases.push([v, 'must not contain a parent folder name with control characters or <>:"|?*'])
+            }
         }
 
         for (let key of ['fdHtml', 'fdErr']) {
@@ -238,6 +241,8 @@ describe('unit-optRead', function() {
             ['retry', 'x-retry', 'an integer from 1 to 4294967295, using default 3'],
             ['funRetry', 'x-fun', 'a function, using default null'],
             ['timeout', -1, 'a positive number not greater than 2147483647, using default null'],
+            ['onTrace', 'x-fun', 'a function, using default null'],
+            ['logDetail', 'true', 'a boolean, using default false'],
             ['writeError', 'y', 'a boolean, using default false'],
         ]
 
@@ -256,6 +261,44 @@ describe('unit-optRead', function() {
                 assert.strict.equal(warns[0], `[w-html2png] invalid opt.${key}: must be ${tail}`)
             })
         }
+
+        it('funLog: debug為true時於console.warn警告一次, 未給debug時不警告', async function() {
+            //spec: R24: 本身即警告之出口, 無效時改用console.warn
+            let warns = []
+            let warn0 = console.warn
+            console.warn = (...args) => {
+                warns.push(args)
+            }
+            try {
+                let r = await draw(base({ funLog: 'x-fun' }))
+                assert.strict.equal(r.ok, true, r.e)
+                assert.strict.deepStrictEqual(warns, [])
+                let r2 = await draw(base({ funLog: 'x-fun', debug: true }))
+                assert.strict.equal(r2.ok, true, r2.e)
+            }
+            finally {
+                console.warn = warn0
+            }
+            assert.strict.deepStrictEqual(warns.map((v) => v[0]), ['[w-html2png] invalid opt.funLog: must be a function, using default null'])
+        })
+
+        it('onTrace、logDetail、funLog給null或undefined -> 視為未給, debug為true時亦不警告', async function() {
+            let warns = []
+            let warn0 = console.warn
+            console.warn = (...args) => {
+                warns.push(args)
+            }
+            try {
+                for (let v of [null, undefined]) {
+                    let r = await draw(base({ onTrace: v, logDetail: v, funLog: v, debug: true }))
+                    assert.strict.equal(r.ok, true, r.e)
+                }
+            }
+            finally {
+                console.warn = warn0
+            }
+            assert.strict.deepStrictEqual(warns, [])
+        })
 
     })
 
@@ -373,6 +416,51 @@ describe('unit-optRead', function() {
             assert.ok(g.includes('<link href="http://h/a.css" rel="stylesheet" />'), g)
             assert.ok(g.includes('<script src="b.js"></script>'), g)
             assert.ok(g.includes('<script src="http://h/a.js"></script>'), g)
+        })
+
+        it('URL物件覆寫toString(拋錯或回傳他值) -> 插入者為其href', async function() {
+            //spec: R24: 檢測之值即使用之值
+            let bad = new URL('http://h/a.css')
+            bad.toString = () => {
+                throw new TypeError('MARK-TOSTRING-1927')
+            }
+            let other = new URL('http://h/a.js')
+            other.toString = () => 'http://other/MARK-OTHER-1927.js'
+            let g = await pageAlive({ stylesHead: [bad], scriptsHead: [other] })
+            assert.ok(g.includes('<link href="http://h/a.css" rel="stylesheet" />'), g)
+            assert.ok(g.includes('<script src="http://h/a.js"></script>'), g)
+            assert.strict.equal(g.includes('MARK-OTHER-1927'), false)
+        })
+
+        it('URL物件之href只讀一次: 第二次起回傳他值者仍插入第一次所得', async function() {
+            //spec: 同上
+            let n = 0
+            let u = new URL('http://h/a.css')
+            Object.defineProperty(u, 'href', {
+                get: () => {
+                    n++
+                    return n === 1 ? 'http://h/first.css' : 5
+                },
+            })
+            let g = await pageAlive({ stylesHead: [u, 'b.css'] })
+            assert.ok(g.includes('<link href="http://h/first.css" rel="stylesheet" /><link href="b.css" rel="stylesheet" />'), g)
+            assert.strict.equal(n, 1)
+        })
+
+        it('同一個URL物件重複給(同一陣列內兩次, 及另一個選項) -> href仍只讀一次, 各處插入同一值', async function() {
+            //spec: 同上
+            let n = 0
+            let u = new URL('http://h/a.css')
+            Object.defineProperty(u, 'href', {
+                get: () => {
+                    n++
+                    return `http://h/${n}.css`
+                },
+            })
+            let g = await pageAlive({ stylesHead: [u, u], scriptsHead: [u, 'b.js'] })
+            assert.ok(g.includes('<link href="http://h/1.css" rel="stylesheet" /><link href="http://h/1.css" rel="stylesheet" />'), g)
+            assert.ok(g.includes('<script src="http://h/1.css"></script>\n<script src="b.js"></script>'), g)
+            assert.strict.equal(n, 1)
         })
 
         it('兩個以上元素之陣列與單一有效元素照插入', async function() {

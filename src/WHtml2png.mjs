@@ -121,7 +121,7 @@ let fixedErr = (msg) => {
 }
 
 
-//launchCauses, 啟動失敗之固定詞彙錯誤(launchBrowser所建) -> 其原錯誤(w-playwright只經funLog交出者), 供exec交診斷出口(規則R23)
+//launchCauses, 啟動失敗之固定詞彙錯誤(launchBrowser所建) -> 供exec交診斷出口之錯誤(規則R23): w-playwright經funLog交出之原錯誤, 沒有者(啟動前即拒絕)為w-playwright之錯誤本身
 let launchCauses = new WeakMap()
 
 
@@ -208,7 +208,7 @@ let getLaunchOpt = (executablePath, modeHeadless) => {
 
 //launchBrowser, 啟動瀏覽器, alive與single模式共用之唯一啟動點: 一律經w-playwright啟動(每次啟動之命令列恰一個--disable-features, 含Playwright預設清單與守門功能AutofillAiWalletPrivatePasses, 見README), 不直接呼叫playwright-core
 //w-playwright之失敗為帶code之固定詞彙Error(E_LAUNCH、E_LAUNCH_TIMEOUT、E_LOGON_GUARD、E_ENV、E_PW_VERSION等), 本套件之reject為字串而會失去code, 故改為訊息'[錯誤碼] 說明'之Error(同取不到自帶chrome時之格式)
-//其Playwright原錯誤(含執行檔路徑與命令列)w-playwright只經其funLog交出, 登記於launchCauses, 由使用該瀏覽器之各呼叫各自交其診斷出口(規則R23); alive之並發呼叫共用一次啟動, 故不於此直接輸出
+//其Playwright原錯誤(含執行檔路徑與命令列)w-playwright只經其funLog交出, 登記於launchCauses; 啟動前即拒絕(環境變數、版本不符、登入守門)而沒有原錯誤者, 登記w-playwright之錯誤本身. 由使用該瀏覽器之各呼叫各自交其診斷出口(規則R23), 每次失敗恰一則; alive之並發呼叫共用一次啟動, 故不於此直接輸出
 let launchBrowser = (executablePath, modeHeadless) => {
     let causes = []
     let funLog = (label, safe, detail) => {
@@ -221,9 +221,7 @@ let launchBrowser = (executablePath, modeHeadless) => {
             let code = get(err, 'code')
             if (isestr(code)) {
                 let e = fixedErr(`[${code}] ${errToMsg(err)}`) //w-playwright之訊息為固定詞彙(其錯誤契約), 原樣轉回
-                if (causes.length > 0) {
-                    launchCauses.set(e, causes[causes.length - 1])
-                }
+                launchCauses.set(e, causes.length > 0 ? causes[causes.length - 1] : err)
                 throw e
             }
             throw err //依w-playwright之契約不可達, 若有則由exec轉為固定訊息
@@ -1062,9 +1060,21 @@ async function core(width, height, scale, html, rd, strategy) {
     //modeHeadless, 無頭(不顯示UI)為預設, false顯示UI
     let modeHeadless = rd.enum('modeHeadless', 'new', [true, false, 'new', 'shell'])
 
-    //isText, isLink, 陣列元素之種類: 字串與有限數字(轉為字串使用); 網址另收URL物件(取其網址)
+    //isText, isLink, 陣列元素之種類: 字串與有限數字(轉為字串使用); 網址另收URL物件: 其href只讀一次而記於hrefs, 檢測與使用為同一值
+    let hrefs = new Map()
     let isText = (v) => isstr(v) || Number.isFinite(v)
-    let isLink = (v) => isText(v) || (v instanceof URL && isstr(v.href))
+    let isLink = (v) => {
+        if (isText(v)) {
+            return true
+        }
+        if (!(v instanceof URL)) {
+            return false
+        }
+        if (!hrefs.has(v)) {
+            hrefs.set(v, v.href)
+        }
+        return isstr(hrefs.get(v))
+    }
 
     //readList, 陣列選項(規則R24): 任一元素不屬其種類, 或只有一個元素而為空字串者, 整個鍵視為無效改用[]; 其餘之空白元素(空字串或只有空白)略過。當下即轉為字串陣列, 其後呼叫端改寫原陣列或URL物件不影響本次呼叫
     let readList = (key, check, descItem, desc) => {
@@ -1073,7 +1083,7 @@ async function core(width, height, scale, html, rd, strategy) {
             rd.warn(key, desc, '[]')
             return []
         }
-        return vs.map((v) => `${v}`).filter((v) => v.trim() !== '')
+        return vs.map((v) => hrefs.has(v) ? hrefs.get(v) : `${v}`).filter((v) => v.trim() !== '')
     }
 
     //stylesHead, scriptsHead
@@ -1163,15 +1173,18 @@ async function core(width, height, scale, html, rd, strategy) {
     }
 
     //trace, 觀察回調(opt.onTrace), 未給或非函數時為null; 回調屬觀察用途, 不得改變本函數既有行為。以入口讀得之自有值組新物件交給getTrace, 不讓其讀呼叫端之opt(dspec〈輸入參數之檢測機制〉§4)
-    let trace = getTrace({ onTrace: rd.read('onTrace') })
+    let trace = getTrace({ onTrace: rd('onTrace', null, isfun, 'a function', 'null') })
 
-    //diag, 診斷出口(dspec〈診斷輸出與遮罩〉D1、D2, 經wsemi getDiag): 預設只於console輸出固定詞彙與安全摘要, 外部原錯誤只交opt.funLog(opt.logDetail為true時console輸出遮罩後之細節); 永不拋錯; 同上只交自有值
-    let diag = getDiag({ logDetail: rd.read('logDetail'), funLog: rd.read('funLog') }, { safeKeys: ['step', 'attempt'] })
+    //diag, 診斷出口(dspec〈診斷輸出與遮罩〉D1、D2, 經wsemi getDiag): 預設只於console輸出固定詞彙與安全摘要, 外部原錯誤只交opt.funLog(opt.logDetail為true時console輸出遮罩後之細節); 永不拋錯; 同上只交自有值; funLog給了而非函數者, 其警告與診斷皆改用console.warn
+    let diag = getDiag({
+        logDetail: rd('logDetail', false, isbol, 'a boolean', 'false'),
+        funLog: rd('funLog', null, isfun, 'a function', 'null'),
+    }, { safeKeys: ['step', 'attempt'] })
 
-    //failed, 步驟失敗轉為固定訊息'<步驟> failed (錯誤類型[ 代碼])'(不含外來之原錯誤, 規則R23), 原錯誤只交診斷出口(label為固定詞彙, safe為step、attempt、errType、errCode); 已被逾時處置放棄之嘗試其結果不採用, 不輸出診斷
-    let failed = (c, step, err) => {
+    //failed, 步驟失敗轉為固定訊息'<步驟> failed (錯誤類型[ 代碼])'(不含外來之原錯誤, 規則R23), 原錯誤只交診斷出口(label為固定詞彙, safe為step、attempt、errType、errCode); 已被逾時處置放棄之嘗試其結果不採用, 不輸出診斷; 類型與代碼取自err, 細節為cause(未給則為err)
+    let failed = (c, step, err, cause = err) => {
         if (!c.cancelled) {
-            diag(`w-html2png: ${step} failed`, { step, attempt: c.attempt, ...diag.brief(err) }, () => err, 'warn')
+            diag(`w-html2png: ${step} failed`, { step, attempt: c.attempt, ...diag.brief(err) }, () => cause, 'warn')
         }
         return fixedErr(`${step} failed ${diag.brief(err, { format: 'text' })}`)
     }
@@ -1209,19 +1222,23 @@ async function core(width, height, scale, html, rd, strategy) {
     //iCore
     let iCore = 0
 
-    //fsErr, wsemi fs系函數結果物件之錯誤: Node原錯誤附於cause(其error已去除路徑)者取之供診斷出口, 否則取error; 成功為null
+    //fsErr, wsemi fs系函數結果物件之錯誤{ err, cause }, 成功為null: err為其error(代碼由wsemi定), 對外之類型與代碼及分支判定皆取之; cause為Node原錯誤(含路徑), 只供診斷出口之細節, 沒有者同err
     let fsErr = (r) => {
-        return get(r, 'cause') || get(r, 'error') || null
+        let err = get(r, 'error')
+        if (!err) {
+            return null
+        }
+        return { err, cause: get(r, 'cause') || err }
     }
 
     //writeErrFile, 寫錯誤檔(含建立資料夾), 成功回傳null, 失敗回傳錯誤類型與代碼之固定詞彙'(錯誤類型[ 代碼])'(Node原錯誤含路徑, 只交診斷出口, 規則R23); 不拋錯, 不覆蓋原錯誤
     let writeErrFile = (fn, c) => {
-        let err = fsErr(fsWriteText(path.resolve(fdErr, fn), c))
-        if (err === null) {
+        let bad = fsErr(fsWriteText(path.resolve(fdErr, fn), c))
+        if (bad === null) {
             return null
         }
-        diag('w-html2png: write error file failed', { step: 'write error file', ...diag.brief(err) }, () => err, 'warn')
-        return diag.brief(err, { format: 'text' })
+        diag('w-html2png: write error file failed', { step: 'write error file', ...diag.brief(bad.err) }, () => bad.cause, 'warn')
+        return diag.brief(bad.err, { format: 'text' })
     }
 
     //removeHtml, 刪除funGetUrl場景之html暫存檔(只刪自建者), 失敗時原錯誤交診斷出口, 並依writeError寫錯誤檔(內容為固定詞彙, 規則R23), 不拋錯
@@ -1322,23 +1339,24 @@ async function core(width, height, scale, html, rd, strategy) {
             if (size(earrs) === 0 && isfun(funGetUrl)) {
 
                 //fsCreateFile, 排他建立(含建立資料夾), 不覆寫既有檔案; 寫入前即登記路徑, 使寫到一半失敗者亦由收尾刪除
+                let bad = null
                 try {
                     setStep(c, 'write html file for funGetUrl')
                     fpHtml = path.resolve(fdHtml, `whweb_${id}.html`)
                     c.fpHtml = fpHtml
-                    let err = fsErr(fsCreateFile(fpHtml, g))
-                    if (err !== null) {
-                        if (get(err, 'code') === 'EEXIST') { //既有之檔案非本次所建, 不刪除
-                            fpHtml = null
-                            c.fpHtml = null
-                        }
-                        throw err
+                    bad = fsErr(fsCreateFile(fpHtml, g))
+                    if (get(bad, 'err.code') === 'EEXIST') { //該檔本身已存在(wsemi只於此時給EEXIST, 上層資料夾之位置被檔案占用者為ENOTDIR): 非本次所建, 不刪除
+                        fpHtml = null
+                        c.fpHtml = null
                     }
                 }
                 catch (err) {
+                    bad = { err, cause: err }
+                }
+                if (bad !== null) {
                     earrs.push({
                         anchor: 'write html file for funGetUrl',
-                        err: failed(c, 'write html file for funGetUrl', err), //Node原錯誤含路徑, 對外為固定訊息(規則R23)
+                        err: failed(c, 'write html file for funGetUrl', bad.err, bad.cause), //Node原錯誤含路徑, 對外為固定訊息(規則R23)
                     })
                 }
 
@@ -1909,7 +1927,7 @@ async function coreSingle(width, height, scale, html, rd) {
  *
  * opt各鍵於呼叫當下一次讀完, 其後改寫、刪除或加上鍵, 或改寫所給之陣列, 皆不影響該次呼叫
  *
- * opt各鍵之無效值處置(規則R24): opt只讀一般物件(原型為Object.prototype或null)之自有屬性; 一般之鍵給了而不屬其種類者視為未給、改用預設(opt.debug為true時警告一次, 有opt.funLog者交之, 否則console.warn);
+ * opt各鍵之無效值處置(規則R24): opt只讀一般物件(原型為Object.prototype或null)之自有屬性; 一般之鍵(含onTrace、logDetail、funLog)給了而不屬其種類者視為未給、改用預設(opt.debug為true時警告一次, opt.funLog為函數者交之, 否則console.warn);
  * executablePath、fdHtml、fdErr屬執行檔路徑與寫入目標, 給了而無效即reject, 不改用其他值; opt非一般物件時讀此三鍵即reject'invalid opt: must be a readable object'
  *
  * 瀏覽器一律經自有套件w-playwright啟動(不直接依賴playwright/playwright-core; 安裝本套件即帶入w-playwright與其精確釘版之playwright-core):
@@ -1937,10 +1955,10 @@ async function coreSingle(width, height, scale, html, rd) {
  * @param {String} [opt.mode='single'] 輸入瀏覽器使用模式字串，'single'代表每次呼叫啟閉瀏覽器，'alive'代表常駐瀏覽器供同行程重用，預設'single'
  * @param {String} [opt.executablePath=''] 輸入瀏覽器執行檔路徑字串，可指定本機安裝之Google Chrome(須自行安裝)或Playwright受管之Chromium(以w-playwright之ensureChromium({ kind: 'chromium' })取得，勿用npx playwright install)等(給予時不限作業系統；一律經w-playwright啟動並加入守門參數)，未給則使用套件自帶之免安裝chrome(只支援Windows，經ensureBins取得，快取無檔時自動下載或自鏡像取得)，給予時不取套件自帶之chrome；給了而非字串即reject('invalid opt.executablePath: must be a string')，未給(undefined、null、空字串)才用自帶之chrome；注意alive模式之常駐瀏覽器由同行程第一次呼叫決定執行檔與modeHeadless，欲切換須先呼叫WHtml2png.close()，預設''
  * @param {Boolean|String} [opt.modeHeadless='new'] 輸入是否無頭，false代表顯示UI，其餘視為無頭，預設'new'
- * @param {Array} [opt.stylesHead=[]] 輸入引用css程式碼網址陣列，元素須為字串(另收有限數字與URL物件，轉為字串使用)，任一元素不屬者整個視為無效而改用預設，空字串或只有空白之元素略過，預設[]
- * @param {Array} [opt.scriptsHead=[]] 輸入引用js程式碼網址陣列，元素規則同opt.stylesHead，預設[]
- * @param {String|Array} [opt.execJsHead=''] 輸入插入head內執行js程式碼字串或陣列，陣列之元素須為字串(另收有限數字，轉為字串使用)，任一元素不屬者整個視為無效而改用預設，空字串或只有空白者略過，預設''
- * @param {String|Array} [opt.execJsPost=''] 輸入於dom末插入執行js程式碼字串或陣列，規則同opt.execJsHead，預設''
+ * @param {Array} [opt.stylesHead=[]] 輸入引用css程式碼網址陣列，元素須為字串(另收有限數字與URL物件，前者轉為字串、後者取其href使用)，任一元素不屬者整個視為無效而改用預設，只有一個元素而為空字串者(即[''])亦視為無效，其餘空字串或只有空白之元素略過，預設[]
+ * @param {Array} [opt.scriptsHead=[]] 輸入引用js程式碼網址陣列，元素規則同opt.stylesHead(['']亦視為無效)，預設[]
+ * @param {String|Array} [opt.execJsHead=''] 輸入插入head內執行js程式碼字串或陣列，陣列之元素須為字串(另收有限數字，轉為字串使用)，任一元素不屬者整個視為無效而改用預設，陣列只有一個元素而為空字串者(即[''])亦視為無效，其餘空字串或只有空白者略過，預設''
+ * @param {String|Array} [opt.execJsPost=''] 輸入於dom末插入執行js程式碼字串或陣列，規則同opt.execJsHead(['']亦視為無效)，預設''
  * @param {Function} [opt.funGetUrl=null] 輸入轉換goto所使用本機網址(fpHtml)成為url之函數，格式為(fpHtml)=>url，可回傳Promise；須回傳非空字串之網址，或回傳null代表不提供網址(改以setContent載入)，其餘回傳值視為該次失敗，訊息為'invalid return of opt.funGetUrl: must be a non-empty string or null in funGetUrl(fpHtml)'，預設null
  * @param {Function} [opt.funPageWait=null] 輸入前端瀏覽器內偵測等待完成之函數，於頁面內執行故可用window或document等，不可用其外之變數，每200毫秒執行一次，回傳真值則代表渲染完成可進行截圖；可為非同步函數(或回傳Promise)，以解析後之值判定，非真值(含沒有回傳值)則200毫秒後再執行，須回傳真值才算完成；拋錯或Promise被拒絕視為該次失敗；合計逾60秒視為該次失敗；預設null
  * @param {Boolean} [opt.rejectOnPageError=false] 輸入頁面端發生未捕捉之例外(含未處理之Promise rejection)時是否視為失敗(依retry重試後reject，訊息含頁面錯誤)；為true時，載入後等待頁面完成之結果為限時內未load(onTrace之page-settled為'no-load')者亦視為該次失敗(無從確認頁面錯誤皆已收到)，訊息為'waitPageSettled failed (no-load)'，依retry重試；預設false(維持出圖，未load亦續往下)
@@ -1948,10 +1966,10 @@ async function coreSingle(width, height, scale, html, rd) {
  * @param {Function} [opt.funRetry=null] 輸入每次失敗後是否再試之判定函數，格式為(err, { attempt, retry })=>Boolean，err為該次之失敗訊息字串(同即刻結束時之reject，為固定訊息，不含外部原錯誤)，attempt為剛失敗者為第幾次嘗試(自1起)，retry為總嘗試次數；恰回傳false代表不再試，立即以該次之失敗reject；回傳其他值(含Promise)或拋錯皆視為繼續重試；同步呼叫，只於尚有剩餘次數時呼叫(最後一次失敗、出圖成功、已被WHtml2png.close()中止者不呼叫)；用於確定再試也不會成功之失敗(如頁面內容錯誤)；未給則用完opt.retry之次數，預設null
  * @param {Number} [opt.timeout=null] 輸入單次出圖(每次嘗試)之允許時長毫秒數，有效正數(數字或數字字串)且不超過2147483647，預設null；超過視為該次失敗並依retry重試，訊息開頭為`timeout[Nms] in 步驟`(步驟如waitPageSettled、funPageWait、context.newPage()、page.goto())，可據以判斷卡在哪一步。逾時後先限時5秒關閉該頁面：關得掉代表瀏覽器仍可回應，屬頁面層問題，不重啟瀏覽器，不牽連並發呼叫；尚無頁面(取得瀏覽器或開頁卡住)或關不掉屬瀏覽器層問題，關閉本呼叫所用之瀏覽器(alive為本呼叫所用之常駐瀏覽器，不論是否再重試，下次呼叫即啟動新瀏覽器；其他使用同一常駐瀏覽器之並發呼叫會失敗，由各自之retry接住)，關閉限時10秒，超過則確認該pid仍為本實例啟動之瀏覽器後樹狀強制結束(pid於啟動時經CDP取得，無法確認者不結束並於訊息註明)；funGetUrl卡住等尚未取用瀏覽器之逾時不動瀏覽器，其所回傳之Promise縱使永不完成，逾時後亦不保留該次之網頁內容與選項。每次嘗試最長約timeout加25秒(5秒關頁面、10秒關閉瀏覽器、5秒結束指令、5秒確認斷線)，整次呼叫最長約此值乘retry再加5秒乘(retry-1)；計時不含取得套件自帶chrome(ensureBins有其自身逾時)與重試前之等待。小數毫秒向上取整。未給或非預期之輸入(非有效正數、超過2147483647、非數字、讀取拋錯)視為未給，不限時，流程與未支援前相同。給了此選項之呼叫所用之常駐瀏覽器，其WHtml2png.close()與閒置自動關閉亦限時並可強制結束(其處置結果不回傳亦不通知)
  * @param {Function} [opt.onTrace=null] 輸入觀察回調函數，格式為(e)=>{}，e為凍結之事件物件{ type, ... }，於內部事件發生當下同步呼叫(供測試與診斷以事件而非等待時間同步)，其拋錯與回傳值皆忽略，預設null；type為'attempt'(開始一次嘗試，含attempt、timeout)、'step'(進入步驟，含attempt、step)、'page-settled'(載入後等待頁面完成之結果，含attempt、result為'settled'已靜止、'no-load'限時內未load或頁面已關閉、'busy'限時內未能靜止、'no-timer'頁面計時器未回應或'error'頁面內等待反覆失敗；後四者不視為失敗，續往下檢查與截圖，惟給了opt.rejectOnPageError為true時'no-load'視為該次失敗)、'timeout'(該次嘗試逾時，含attempt、step、timeout)、'page-close-start'(逾時後開始限時關閉頁面，含attempt)、'page-close'(逾時後關閉頁面之結果，含attempt、closed)、'browser-close-start'(開始限時關閉瀏覽器)、'browser-close'(限時關閉瀏覽器之結果，含closed)、'browser-kill'(強制結束之處置，含result為'killed'、'gone'、'no-pid'、'unverified'、'failed'或'unconfirmed'，及pid)、'cancelled'(已逾時之嘗試於其進行中之步驟成功返回後被放棄，含attempt、step；以錯誤返回者不通知；等待opt.funGetUrl所回傳之Promise者於逾時當下即放棄，不等其完成；此事件與逾時之嘗試其後的'step'可能在呼叫已reject之後才通知，最後一次嘗試因瀏覽器層錯誤而關閉瀏覽器之'browser-close'與'browser-kill'亦同)、'retry'(失敗後即將等待再試，含attempt、wait)、'context-evict'(alive模式之常駐context超過上限8而逐出最久未用者，含scale與busy，busy為true代表其仍有進行中之呼叫而待其結束才關閉；通知取用新scale而觸發逐出之呼叫)；'browser-kill'的result為'gone'時代表與瀏覽器之連線已斷而未結束行程，單次出圖成功後釋放瀏覽器失敗(如pid不明)不影響回傳圖片，僅經此事件可見
- * @param {Function} [opt.funLog=null] 輸入診斷輸出函數，給予時警告與診斷只交給它(不寫console)，依來源有兩種呼叫：opt.debug為true時之無效值警告為(msg, info)=>{}，msg為固定詞彙之訊息(如'[w-html2png] invalid opt.retry: must be …')，info為{ fn, reason, key }；步驟失敗之診斷為(label, safe, detail)=>{}，label為固定詞彙，safe為安全摘要(step、attempt、errType、errCode)，detail為外部原錯誤(經wsemi遮罩憑證與引號內路徑後之副本)；用於出圖各步驟之失敗(啟動瀏覽器、建立context、開頁、設定視窗大小、載入、funPageWait、截圖、關閉頁面、釋放瀏覽器、寫html暫存檔、寫錯誤檔、刪除html暫存檔，label為'w-html2png: <步驟> failed')，reject與錯誤檔皆為固定訊息'<步驟> failed (錯誤類型[ 代碼])'(如'page.screenshot() failed (Error)'、'context.newPage() failed (Error)'、'write html file for funGetUrl failed (Error ENOTDIR)')，代碼僅於原錯誤帶有系統或Node錯誤碼時附上，啟動瀏覽器失敗者之label為'w-html2png: launch browser failed'而reject仍為'[錯誤碼] 說明'，不含Playwright或Node之原錯誤(使用端之funGetUrl所拋之錯誤與頁面錯誤則保留其訊息並遮罩憑證)；未給時console.warn只輸出label與safe，預設null
+ * @param {Function} [opt.funLog=null] 輸入診斷輸出函數，給予時警告與診斷只交給它(不寫console)，依來源有兩種呼叫：opt.debug為true時之無效值警告為(msg, info)=>{}，msg為固定詞彙之訊息(如'[w-html2png] invalid opt.retry: must be …')，info為{ fn, reason, key }；步驟失敗之診斷為(label, safe, detail)=>{}，label為固定詞彙，safe為安全摘要(step、attempt、errType、errCode)，detail為外部原錯誤(經wsemi遮罩憑證與引號內路徑後之副本)；用於出圖各步驟之失敗(啟動瀏覽器、建立context、開頁、設定視窗大小、載入、funPageWait、截圖、關閉頁面、釋放瀏覽器、寫html暫存檔、寫錯誤檔、刪除html暫存檔，label為'w-html2png: <步驟> failed')，reject與錯誤檔皆為固定訊息'<步驟> failed (錯誤類型[ 代碼])'(如'page.screenshot() failed (Error)'、'context.newPage() failed (Error)'、'write html file for funGetUrl failed (Error ENOTDIR)')，代碼僅於原錯誤帶有系統或Node錯誤碼時附上，啟動瀏覽器失敗者(含啟動前即拒絕之E_ENV、E_PW_VERSION、E_LOGON_GUARD，其detail為w-playwright之該錯誤)之label為'w-html2png: launch browser failed'而reject仍為'[錯誤碼] 說明'，不含Playwright或Node之原錯誤(使用端之funGetUrl所拋之錯誤與頁面錯誤則保留其訊息並遮罩憑證)；未給時console.warn只輸出label與safe，預設null
  * @param {Boolean} [opt.logDetail=false] 輸入未給opt.funLog時，是否於console以遮罩憑證後之細節(外部原錯誤)取代safe輸出之布林值，須為true才生效，預設false
  * @param {Boolean} [opt.writeError=false] 輸入是否輸出錯誤訊息至檔案布林值，預設false
- * @param {String} [opt.fdHtml='./_convertTemp'] 輸入臨時儲存繪圖用html檔之資料夾位置字串(相對於當前工作路徑)，僅設定opt.funGetUrl時會產生html暫存檔；給了而無效即reject，不論本次是否寫入：非字串或空字串為'invalid opt.fdHtml: must be a non-empty string'，只有空白為'… must be a non-blank string'，含NUL字元為'… must not contain a NUL character'，其中一段只有空白(如'a/ /b')為'… must not contain a blank path segment'，Windows上其中一段為保留名(如con、NUL)或以點、空白結尾者為'… must not contain a name that is reserved on Windows or ends with a dot or space'，預設'./_convertTemp'
+ * @param {String} [opt.fdHtml='./_convertTemp'] 輸入臨時儲存繪圖用html檔之資料夾位置字串(相對於當前工作路徑)，僅設定opt.funGetUrl時會產生html暫存檔；給了而無效即reject，不論本次是否寫入：非字串或空字串為'invalid opt.fdHtml: must be a non-empty string'，只有空白為'… must be a non-blank string'，含NUL字元為'… must not contain a NUL character'，其中一段只有空白(如'a/ /b')為'… must not contain a blank path segment'，Windows上其中一段為保留名(如con、NUL)或以點、空白結尾者為'… must not contain a name that is reserved on Windows or ends with a dot or space'、最末段以外之名稱含控制字元或<>:"|?*者為'… must not contain a parent folder name with control characters or <>:"|?*'，預設'./_convertTemp'
  * @param {String} [opt.fdErr='./_convertTemp'] 輸入臨時儲存錯誤檔之資料夾位置字串(相對於當前工作路徑)；給了而無效即reject，條件與訊息同opt.fdHtml，不論本次是否寫入，預設'./_convertTemp'
  * @param {Boolean} [opt.debug=false] 輸入是否於一般之鍵給了而無效時警告，須為true才生效，預設false
  * @returns {Promise} 回傳Promise，resolve為回傳base64圖片，reject為錯誤訊息字串(opt.executablePath、fdHtml、fdErr給了而無效時為'invalid opt.<鍵>: must be …'、opt非一般物件時為'invalid opt: must be a readable object'；opt.executablePath給了而非既有檔案時為'invalid opt.executablePath: must be an existing file'，不含所給之路徑；寬、高、scale超過尺寸上限時為'invalid <名稱>: must be at most <上限>'；出圖各步驟失敗時為'<步驟> failed (錯誤類型[ 代碼]) in <錨點>'(見opt.funLog)；取不到套件自帶之chrome時為'[錯誤碼] 說明'，錯誤碼如E_OFFLINE_MISSING、E_HASH_MISMATCH，離線缺檔為'[E_OFFLINE_MISSING] '加組名與固定說明，字串不帶路徑與sha256，放置位置請呼叫ensureBins()自其錯誤之err.missing[]取得；啟動瀏覽器失敗時訊息含'[錯誤碼] 說明'，錯誤碼如E_LAUNCH、E_LAUNCH_TIMEOUT、E_LOGON_GUARD)

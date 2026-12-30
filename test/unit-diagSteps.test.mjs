@@ -189,12 +189,15 @@ describe('unit-diagSteps', function() {
             }
         })
 
-        it(`${mode}: 啟動前即被w-playwright拒絕(環境不支援, 沒有原錯誤) -> reject為固定訊息, 不輸出診斷`, async function() {
+        it(`${mode}: 啟動前即被w-playwright拒絕(環境不支援) -> reject為固定訊息, 該拒絕之錯誤交funLog恰一次; 未給funLog時console只有標籤與安全摘要`, async function() {
+            //spec: 規則R23規則5: 凡啟動瀏覽器之失敗, 不論來自哪一段皆記錄一則
             let keep = process.env.SELENIUM_REMOTE_URL
             process.env.SELENIUM_REMOTE_URL = 'http://127.0.0.1:9/' //w-playwright於啟動之前即以E_ENV拒絕, 不連線
             let x = null
+            let y = null
             try {
                 x = await run({ mode })
+                y = await run({ mode, funLog: undefined })
             }
             finally {
                 if (keep === undefined) {
@@ -204,9 +207,16 @@ describe('unit-diagSteps', function() {
                     process.env.SELENIUM_REMOTE_URL = keep
                 }
             }
-            assert.strict.equal(x.r.e, '[E_ENV] unsupported environment: SELENIUM_REMOTE_URL in strategy.acquire\n')
+            let msg = '[E_ENV] unsupported environment: SELENIUM_REMOTE_URL in strategy.acquire\n'
+            assert.strict.deepStrictEqual([x.r.e, y.r.e], [msg, msg]) //R23: 對外不變
             assert.strict.equal(env.launchOpts.length, 0) //前提: 未走到啟動
-            assert.strict.deepStrictEqual([x.logs, x.cons], [[], []])
+            assert.strict.equal(x.logs.length, 1)
+            assert.strict.equal(x.logs[0].label, 'w-html2png: launch browser failed')
+            assert.strict.deepStrictEqual(x.logs[0].safe, { step: 'launch browser', attempt: 1, errType: 'Error' })
+            assert.strict.equal(x.logs[0].detail instanceof Error, true)
+            assert.strict.equal(x.logs[0].detail.message, 'unsupported environment: SELENIUM_REMOTE_URL')
+            assert.strict.deepStrictEqual(x.cons, [])
+            assert.strict.deepStrictEqual(y.cons, [['warn', 'w-html2png: launch browser failed', { step: 'launch browser', attempt: 1, errType: 'Error' }]])
         })
 
         it(`${mode}: 啟動瀏覽器失敗而未給funLog -> console只有固定詞彙與安全摘要, 不輸出原錯誤`, async function() {
@@ -280,8 +290,33 @@ describe('unit-diagSteps', function() {
         assert.strict.equal(logs.length, 1)
         assert.strict.equal(logs[0].label, 'w-html2png: write html file for funGetUrl failed')
         assert.strict.match(logs[0].safe.errCode, /^E[A-Z]+$/)
-        assert.strict.equal(logs[0].detail.message.startsWith(`${logs[0].safe.errCode}: `), true, logs[0].detail.message) //原錯誤交funLog(其引號內之路徑經wsemi遮罩)
+        assert.strict.match(logs[0].detail.message, /^E[A-Z]+: .*, mkdir /) //原錯誤交funLog(其引號內之路徑經wsemi遮罩)
         assert.strict.equal(env.launches.length, 0) //寫檔失敗即不啟動瀏覽器
+    })
+
+    it('fdHtml直接指向既有之檔案 -> 固定訊息之代碼為ENOTDIR, 該檔不變; 原錯誤交funLog', async function() {
+        //spec: 規則R5、R23: 對外之代碼取wsemi所定者(上層資料夾之位置被檔案占用為ENOTDIR), 不取其cause之代碼
+        let { r, logs, cons } = await run({ mode: 'single', fdHtml: path.join(fdTest, 'blocker'), funGetUrl: () => 'http://127.0.0.1:9/x' })
+        assert.strict.equal(r.e, 'write html file for funGetUrl failed (Error ENOTDIR) in write html file for funGetUrl\n')
+        assert.strict.equal(logs.length, 1)
+        assert.strict.equal(logs[0].label, 'w-html2png: write html file for funGetUrl failed')
+        assert.strict.deepStrictEqual(logs[0].safe, { step: 'write html file for funGetUrl', attempt: 1, errType: 'Error', errCode: 'ENOTDIR' })
+        assert.strict.match(logs[0].detail.message, /^E[A-Z]+: .*, mkdir /) //細節仍為Node之原錯誤
+        assert.strict.deepStrictEqual(cons, [])
+        assert.strict.equal(fs.readFileSync(path.join(fdTest, 'blocker'), 'utf8'), 'x')
+        assert.strict.equal(env.launches.length, 0)
+    })
+
+    it('fdErr直接指向既有之檔案 -> 附記之代碼為ENOTDIR, 該檔不變; 原錯誤交funLog', async function() {
+        //spec: 同上
+        env.cfg.fail = { screenshot: true }
+        let { r, logs } = await run({ mode: 'single', writeError: true, fdErr: path.join(fdTest, 'blocker') })
+        assert.strict.equal(r.e, 'page.screenshot() failed (Error) in fun(page)\ncan not write error file (Error ENOTDIR)\n')
+        assert.strict.equal(logs.length, 2)
+        assert.strict.equal(logs[1].label, 'w-html2png: write error file failed')
+        assert.strict.deepStrictEqual(logs[1].safe, { step: 'write error file', errType: 'Error', errCode: 'ENOTDIR' })
+        assert.strict.match(logs[1].detail.message, /^E[A-Z]+: .*, mkdir /)
+        assert.strict.equal(fs.readFileSync(path.join(fdTest, 'blocker'), 'utf8'), 'x')
     })
 
     //onWriteHtml, 暫換fs.writeFileSync: 寫html暫存檔(whweb_)時改呼叫fn(fp, write0, args), 執行run後還原
@@ -329,13 +364,66 @@ describe('unit-diagSteps', function() {
     it('html暫存檔之路徑已有他檔 -> 不覆寫亦不刪除該檔, 固定訊息帶代碼EEXIST', async function() {
         //spec: 規則R5: 排他建立; 只刪自建者
         let fpKeep = null
-        let { r } = await onWriteHtml((fp, write0, args) => {
+        let { r, logs } = await onWriteHtml((fp, write0, args) => {
             fpKeep = fp
             write0(fp, 'OTHER') //寫入之前已由他方建立
             return write0(fp, ...args)
         }, { mode: 'single', funGetUrl: () => 'http://127.0.0.1:9/x' })
         assert.strict.equal(r.e, 'write html file for funGetUrl failed (Error EEXIST) in write html file for funGetUrl\n')
         assert.strict.equal(fs.readFileSync(fpKeep, 'utf8'), 'OTHER')
+        assert.strict.equal(logs.length, 1)
+        assert.strict.deepStrictEqual(logs[0].safe, { step: 'write html file for funGetUrl', attempt: 1, errType: 'Error', errCode: 'EEXIST' })
+        assert.strict.equal(logs[0].detail instanceof Error, true) //R23規則5: 沒有Node原錯誤可取者, 細節為wsemi之錯誤
+    })
+
+    it('寫html暫存檔之步驟自身拋錯(取工作目錄失敗) -> 固定訊息帶其代碼, 該錯誤交funLog, 不呼叫funGetUrl', async function() {
+        //spec: 規則R23: 各步驟之失敗皆為固定訊息, 原錯誤只交funLog
+        let cwd0 = process.cwd
+        let n = 0
+        let r = null
+        let logs = null
+        try {
+            ({ r, logs } = await run({
+                mode: 'single',
+                fdHtml: path.relative(process.cwd(), fdTest), //相對路徑者於該步驟才取工作目錄
+                onTrace: (ev) => {
+                    if (ev.type === 'step' && ev.step === 'write html file for funGetUrl') {
+                        process.cwd = () => {
+                            process.cwd = cwd0
+                            throw Object.assign(new Error('ENOENT: no such file or directory, uv_cwd MARK-CWD-1927'), { code: 'ENOENT' })
+                        }
+                    }
+                },
+                funGetUrl: () => {
+                    n++
+                    return 'http://127.0.0.1:9/x'
+                },
+            }))
+        }
+        finally {
+            process.cwd = cwd0
+        }
+        assert.strict.equal(r.e, 'write html file for funGetUrl failed (Error ENOENT) in write html file for funGetUrl\n')
+        assert.strict.equal(logs.length, 1)
+        assert.strict.deepStrictEqual(logs[0].safe, { step: 'write html file for funGetUrl', attempt: 1, errType: 'Error', errCode: 'ENOENT' })
+        assert.strict.equal(logs[0].detail.message.includes('MARK-CWD-1927'), true)
+        assert.strict.equal(n, 0)
+        assert.strict.equal(env.launches.length, 0)
+        assert.strict.deepStrictEqual(fs.readdirSync(fdTest), ['blocker'])
+    })
+
+    it('交給funGetUrl之html暫存檔含本次之html', async function() {
+        //spec: JSDoc之opt.funGetUrl: 傳入值為html暫存檔之路徑
+        let got = null
+        let { r } = await run({
+            mode: 'single',
+            funGetUrl: (fp) => {
+                got = fs.readFileSync(fp, 'utf8')
+                return 'http://127.0.0.1:9/x'
+            },
+        })
+        assert.strict.equal(r.ok, true, r.e)
+        assert.strict.equal(got.includes(html), true, got)
     })
 
     it('同時進行之兩次呼叫各用自己之html暫存檔, 互不刪除', async function() {
@@ -393,7 +481,7 @@ describe('unit-diagSteps', function() {
         assertLog(logs[0], 'page.screenshot()')
         assert.strict.equal(logs[1].label, 'w-html2png: write error file failed')
         assert.strict.equal(logs[1].safe.step, 'write error file')
-        assert.strict.equal(logs[1].detail.message.startsWith(`${logs[1].safe.errCode}: `), true, logs[1].detail.message) //原錯誤交funLog(其引號內之路徑經wsemi遮罩)
+        assert.strict.match(logs[1].detail.message, /^E[A-Z]+: .*, mkdir /) //原錯誤交funLog(其引號內之路徑經wsemi遮罩)
     })
 
     it('未給funLog而寫錯誤檔失敗 -> 診斷寫於console.warn', async function() {
@@ -411,7 +499,7 @@ describe('unit-diagSteps', function() {
         assertNoSecret(r.e, ['MARK-TERR-1105', 'blocker'])
         let lg = logs.filter((v) => v.label === 'w-html2png: write error file failed')
         assert.strict.equal(lg.length, 1)
-        assert.strict.equal(lg[0].detail.message.startsWith(`${lg[0].safe.errCode}: `), true, lg[0].detail.message) //原錯誤交funLog
+        assert.strict.match(lg[0].detail.message, /^E[A-Z]+: .*, mkdir /) //原錯誤交funLog
     })
 
     it('刪除html暫存檔失敗 -> 錯誤檔內容為固定訊息(錯誤類型 代碼), 不含原錯誤; 原錯誤交funLog; 出圖不受影響', async function() {

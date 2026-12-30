@@ -6,11 +6,11 @@
 
 ### R5 回傳結果物件之 fs 函式一律檢查回傳
 - wsemi `fsRenameFolder`/`fsDeleteFolder`/`fsDeleteFile`/`fsCreateFolder`/`fsCreateFile`/`fsWriteText` 回傳 `{error}` 不拋錯;本套件呼叫處須檢查,或改用會拋錯之 `fs` API 並處理。
-- 2026-12-29 hp1762 起寫檔改用 wsemi:html 暫存檔用 `fsCreateFile`(排他建立)、錯誤檔用 `fsWriteText`;其 `error` 不含路徑,Node 原錯誤附於不可列舉之 `cause`,由 `fsErr` 取出(`cause` 優先)交診斷出口(R23),對外之訊息不變。
-- html 暫存檔之路徑於寫入**之前**登記(`fpHtml`、`c.fpHtml`),寫到一半失敗者亦由收尾刪除;`EEXIST` 者為他人之檔,取消登記而不刪除。錯誤檔為留存之輸出,寫到一半者不刪(刻意不套)。
+- 2026-12-29 hp1762 起寫檔改用 wsemi:html 暫存檔用 `fsCreateFile`(排他建立)、錯誤檔用 `fsWriteText`;其 `error` 不含路徑,Node 原錯誤附於不可列舉之 `cause`。`fsErr` 回傳 `{ err, cause }`:對外之類型與代碼及分支之判定一律取 `err`(即 `error`,代碼由 wsemi 定);`cause` 只作診斷出口之細節(R23),沒有者同 `err`(2026-12-30 fb1927)。兩者之代碼可不同:上層資料夾之位置被檔案占用時,`error.code` 為 `ENOTDIR` 而 `cause.code` 可為 `EEXIST`。
+- html 暫存檔之路徑於寫入**之前**登記(`fpHtml`、`c.fpHtml`),寫到一半失敗者亦由收尾刪除;`err.code` 為 `EEXIST` 者(該檔本身已存在)為他人之檔,取消登記而不刪除。錯誤檔為留存之輸出,寫到一半者不刪(刻意不套)。
 - 刪除 html 暫存檔不用 `fsDeleteFile`(刻意不套):該函數拒絕刪除連結,而暫存檔於 `funGetUrl` 期間被換成連結時須刪除該連結(不動其目標;`test/unit-optRead.test.mjs`「funGetUrl 之 html 暫存檔被換成連結 -> 仍刪除」),改用者該案轉紅。保留 `fsIsFile` 加 `fs.unlinkSync`。
 - 盤點:Grep `fs(RenameFolder|DeleteFolder|DeleteFile|CreateFolder|CreateFile|WriteText)\(` 於 `src/` 2 筆(`fsWriteText` 於 `writeErrFile`、`fsCreateFile` 於 `exec`),皆經 `fsErr` 檢查;Grep `fs\.(writeFileSync|mkdirSync|unlinkSync)` 於 `src/WHtml2png.mjs` 只有 `removeHtml` 之 `unlinkSync` 1 筆(JSDoc 範例之 `writeFileSync` 2 筆除外)。
-- 測試:`test/unit-errors.test.mjs`、`test/unit-diagSteps.test.mjs`(寫到一半失敗、`EEXIST`、同時進行之兩次呼叫各用自己之暫存檔)。
+- 測試:`test/unit-errors.test.mjs`、`test/unit-diagSteps.test.mjs`(寫到一半失敗、`EEXIST`、同時進行之兩次呼叫各用自己之暫存檔、`fdHtml` 與 `fdErr` 直接指向既有之檔案、寫檔之步驟自身拋錯、交給 `funGetUrl` 之檔案內容)。
 
 ### R6 錯誤:reject 一律為字串,保留原因,去除 ANSI(D-5)
 - 對外 reject 一律字串;非 Error 之拋出以 `String()` 轉;訊息去除 ANSI 色碼;寫錯誤檔失敗不得覆蓋原因;重試迴圈不得因 exec 例外而讀 undefined。
@@ -58,15 +58,15 @@
     | 輸入檢查(R21、R22、`html`) | 固定 | 固定 | `unit-sizeLimit`、`unit-inputCheck` |
     | `waitPageSettled`、alive 之 `release()`(`use--`) | 不拋 | 不拋 | — |
 
-  - 寫檔二站之原錯誤取自 wsemi 結果物件之 `cause`(R5);`EEXIST` 者無 `cause`,`funLog` 之細節為 wsemi 之固定訊息(帶 `code`),對外之訊息與代碼不變。
+  - 寫檔二站之細節取自 wsemi 結果物件之 `cause`,類型與代碼取自其 `error`(R5;`failed` 之第 4 參數即細節,未給者同第 3 參數);`EEXIST` 者無 `cause`,`funLog` 之細節為 wsemi 之固定訊息(帶 `code`)。
   - 盤點:Grep `diag\(` 於 `src/` 4 筆(`failed`、`writeErrFile`、`removeHtml`、proc 之 `.catch`);Grep `failed\(c|toFixed\(c` 於 `src/` 為上表各站點;Grep `errToMsg\(err\)|\$\{err\}` 於 `exec` 之 `earrs.push` 須 0 筆。
   - 預設(未給 `opt.funLog`)時每個失敗之步驟皆 `console.warn(label, safe)`(h2p1079 只截圖一處);重試時每次嘗試各一次;已被逾時放棄之嘗試不輸出。
-  - 測試:`test/unit-diagSteps.test.mjs`(43 案,2026-12-29 hp1762;h2p1105 時 29 案;假瀏覽器 `cfg.fail` 依步驟注入含假憑證、假路徑、協定字樣之錯誤〔`FAKE_STEP_ERROR`〕:reject 全等固定訊息且不含任一字樣、`funLog` 恰一次且 safe 全等 `{ step, attempt: 1, errType }`、detail 含原錯誤而網址帳密已遮、console 無輸出);修前以 HEAD 之 src 跑:27 紅 2 綠(綠者為 h2p1079 已改之截圖兩案)。
+  - 測試:`test/unit-diagSteps.test.mjs`(57 案,2026-12-30 fb1927;hp1762 時 43 案、h2p1105 時 29 案;假瀏覽器 `cfg.fail` 依步驟注入含假憑證、假路徑、協定字樣之錯誤〔`FAKE_STEP_ERROR`〕:reject 全等固定訊息且不含任一字樣、`funLog` 恰一次且 safe 全等 `{ step, attempt: 1, errType }`、detail 含原錯誤而網址帳密已遮、console 無輸出);修前以 HEAD 之 src 跑:27 紅 2 綠(綠者為 h2p1079 已改之截圖兩案)。
 - 規則 5(2026-12-30 hp1975,主控定案):**啟動失敗之原錯誤**亦經同一診斷出口交出。
-  - 機制:`launchBrowser` 傳給 w-playwright 之 `funLog` 只收 `launch-error`、`hook-error` 之細節,登記於模組層 `launchCauses`(WeakMap:固定詞彙錯誤 → 原錯誤);`toFixed` 遇已登記者以 `failed(c, 'launch browser', 原錯誤)` 輸出(label `w-html2png: launch browser failed`),reject 仍為 `[code] 說明`。
-  - alive 之並發呼叫共用一次啟動者,各呼叫各交自己之 `opt.funLog` 一次。未給 `opt.funLog` 者 `console.warn` 只印標籤與安全摘要。w-playwright 未交原錯誤者(登入守門、環境變數等啟動前即拒者)不輸出。逾時後才失敗之啟動不輸出(`c.cancelled`)。
+  - 機制:`launchBrowser` 傳給 w-playwright 之 `funLog` 只收 `launch-error`、`hook-error` 之細節,登記於模組層 `launchCauses`(WeakMap:固定詞彙錯誤 → 原錯誤);沒有交出細節者(環境變數、版本不符、登入守門等啟動前即拒者)登記 w-playwright 之錯誤本身(2026-12-30 fb1927),故凡啟動失敗皆恰有一則;`toFixed` 遇已登記者以 `failed(c, 'launch browser', 原錯誤)` 輸出(label `w-html2png: launch browser failed`),reject 仍為 `[code] 說明`。
+  - alive 之並發呼叫共用一次啟動者,各呼叫各交自己之 `opt.funLog` 一次。未給 `opt.funLog` 者 `console.warn` 只印標籤與安全摘要。逾時後才失敗之啟動不輸出(`c.cancelled`)。
   - 盤點:Grep `launchCauses` 於 `src/`:定義、`launchBrowser` 之登記、`toFixed` 之查詢(其餘為註解)。
-  - 測試:`test/unit-diagSteps.test.mjs`(兩模式 × 有無 `funLog`、啟動後之掛鉤失敗、啟動前即被拒而沒有原錯誤、並發共用一次啟動、逾時後才失敗)。
+  - 測試:`test/unit-diagSteps.test.mjs`(兩模式 × 有無 `funLog`、啟動後之掛鉤失敗、啟動前即被拒〔`E_ENV`〕、並發共用一次啟動、逾時後才失敗)、`test/unit-wpwLaunch.test.mjs`(子行程:`E_LOGON_GUARD`、`E_PW_VERSION`)。
 - 測試:`test/unit-diagScreenshot.test.mjs`(假瀏覽器之截圖錯誤含假憑證、假路徑、協定字樣:single/alive 之 reject 全等固定訊息且不含任一字樣;`funLog` 恰一次、label／safe 全等、detail 含原錯誤而網址帳密已遮;未給 `funLog` 時 console 恰一筆 `['warn', label, safe]`;錯誤檔同 reject;`retry: 2` 之兩次嘗試各一次;截圖成功時兩者皆無輸出且截圖選項為 `{ timeout: 60000 }`;`logDetail: true` 而未給 `funLog` 時 console 恰一筆 `['warn', label, 細節]`(以細節取代安全摘要)、細節含原錯誤而網址帳密已遮、reject 仍為固定訊息;已逾時被放棄之嘗試其後截圖失敗時 reject 仍為逾時訊息、`funLog` 與 console 皆無輸出;共用語料〔wsemi 之診斷語料,dspec D5〕之 wire 案中適用本站路徑之 4 案 T07(字串)、K09(含憑證鍵之物件)、P01(存取器屬性不得被執行)、C01(系統錯誤碼 `ECONNREFUSED`／`EAI_AGAIN`／`E2BIG`)經真實截圖呼叫點:細節經語料之 `verify` 判定、reject 為 `page.screenshot() failed (<errType>[ <errCode>]) in fun(page)` 且不含語料之秘密字樣;其餘 19 案以已登錄之秘密來源為前提〔T01、K01、V02、E01、E07、S07、O01;本站未宣告〕、依宣告之 `codes`／`types`〔C14〕、餵入含外來鍵之安全摘要〔O15;本站之安全摘要由程式以固定鍵組成〕或測本站未用之函數〔`maskDiagErr` 之 R01～R12 6 案、`genDiagFunLog` 之 A01／A07／A11、`getDiagSecrets` 之 U22〕,不適用)。
 
 ### R26 失敗後是否再試可由呼叫端判定:`opt.funRetry`(2026-12-30 hp1975,使用端回饋)
