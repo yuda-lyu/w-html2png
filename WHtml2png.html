@@ -105,7 +105,7 @@ stylesHead與scriptsHead之網址以屬性值逸出(&amp;&lt;&gt;&quot;'`)後插
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WHtml2png.mjs.html">WHtml2png.mjs</a>, <a href="WHtml2png.mjs.html#line2019">line 2019</a>
+        <a href="WHtml2png.mjs.html">WHtml2png.mjs</a>, <a href="WHtml2png.mjs.html#line2044">line 2044</a>
     </li></ul></dd>
     
 
@@ -374,7 +374,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入HTML字串，須為有效字串</p></td>
+            <td class="description last"><p>輸入HTML字串，須為非空字串，否則reject'invalid html: must be a non-empty string'</p></td>
         </tr>
 
     
@@ -517,7 +517,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入瀏覽器執行檔路徑字串，可指定本機安裝之Google Chrome(須自行安裝)或Playwright受管之Chromium(以w-playwright之ensureChromium({ kind: 'chromium' })取得，勿用npx playwright install)等(給予時不限作業系統；一律經w-playwright啟動並加入守門參數)，未給則使用套件自帶之免安裝chrome(只支援Windows，經ensureBins取得，快取無檔時自動下載或自鏡像取得)，給予時不取套件自帶之chrome；給了而非字串即reject('invalid opt.executablePath: must be a string')，未給(undefined、null、空字串)才用自帶之chrome；注意alive模式之常駐瀏覽器由同行程第一次呼叫決定執行檔與modeHeadless，欲切換須先呼叫WHtml2png.close()，預設''</p></td>
+            <td class="description last"><p>輸入瀏覽器執行檔路徑字串，可指定本機安裝之Google Chrome(須自行安裝)或Playwright受管之Chromium(以w-playwright之ensureChromium({ kind: 'chromium' })取得，勿用npx playwright install)等(給予時不限作業系統；一律經w-playwright啟動並加入守門參數)，未給則使用套件自帶之免安裝chrome(只支援Windows，經ensureBins取得，快取無檔時自動下載或自鏡像取得)，給予時不取套件自帶之chrome；相對路徑以呼叫當下之工作目錄為準(其後切換工作目錄不影響該次)；給了而非字串即reject('invalid opt.executablePath: must be a string')，未給(undefined、null、空字串)才用自帶之chrome；注意alive模式之常駐瀏覽器由同行程第一次呼叫決定執行檔與modeHeadless，欲切換須先呼叫WHtml2png.close()，預設''</p></td>
         </tr>
 
     
@@ -806,7 +806,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入前端瀏覽器內偵測等待完成之函數，於頁面內執行故可用window或document等，不可用其外之變數，每200毫秒執行一次，回傳真值則代表渲染完成可進行截圖；可為非同步函數(或回傳Promise)，以解析後之值判定，非真值(含沒有回傳值)則200毫秒後再執行，須回傳真值才算完成；拋錯或Promise被拒絕視為該次失敗；合計逾60秒視為該次失敗；預設null</p></td>
+            <td class="description last"><p>輸入前端瀏覽器內偵測等待完成之函數，於頁面內執行故可用window或document等，不可用其外之變數，每200毫秒執行一次，回傳真值則代表渲染完成可進行截圖；可為非同步函數(或回傳Promise)，以解析後之值判定，非真值(含沒有回傳值)則200毫秒後再執行，須回傳真值才算完成；拋錯或Promise被拒絕視為該次失敗；合計逾60秒視為該次失敗；產生器函數(function*、async function*)呼叫後不執行其內容，故視同給了非函數，改用預設；預設null</p></td>
         </tr>
 
     
@@ -1046,7 +1046,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入診斷輸出函數，給予時警告與診斷只交給它(不寫console)，依來源有兩種呼叫：opt.debug為true時之無效值警告為(msg, info)=&gt;{}，msg為固定詞彙之訊息(如'[w-html2png] invalid opt.retry: must be …')，info為{ fn, reason, key }；步驟失敗之診斷為(label, safe, detail)=&gt;{}，label為固定詞彙，safe為安全摘要(step、attempt、errType、errCode)，detail為外部原錯誤(經wsemi遮罩憑證與引號內路徑後之副本)；用於出圖各步驟之失敗(啟動瀏覽器、建立context、開頁、設定視窗大小、載入、funPageWait、截圖、關閉頁面、釋放瀏覽器、寫html暫存檔、寫錯誤檔、刪除html暫存檔，label為'w-html2png: &lt;步驟&gt; failed')，reject與錯誤檔皆為固定訊息'&lt;步驟&gt; failed (錯誤類型[ 代碼])'(如'page.screenshot() failed (Error)'、'context.newPage() failed (Error)'、'write html file for funGetUrl failed (Error ENOTDIR)')，代碼僅於原錯誤帶有系統或Node錯誤碼時附上，啟動瀏覽器失敗者(含啟動前即拒絕之E_ENV、E_PW_VERSION、E_LOGON_GUARD，其detail為w-playwright之該錯誤)之label為'w-html2png: launch browser failed'而reject仍為'[錯誤碼] 說明'，不含Playwright或Node之原錯誤(使用端之funGetUrl所拋之錯誤與頁面錯誤則保留其訊息並遮罩憑證)；未給時console.warn只輸出label與safe，預設null</p></td>
+            <td class="description last"><p>輸入診斷輸出函數，給予時警告與診斷只交給它(不寫console)，依來源有兩種呼叫：opt.debug為true時之無效值警告為(msg, info)=&gt;{}，msg為固定詞彙之訊息(如'[w-html2png] invalid opt.retry: must be …')，info為{ fn, reason, key }；步驟失敗之診斷為(label, safe, detail)=&gt;{}，label為固定詞彙，safe為安全摘要(step、attempt、errType、errCode)，detail為外部原錯誤(經wsemi遮罩憑證與引號內路徑後之副本)；用於出圖各步驟之失敗(啟動瀏覽器、建立context、開頁、設定視窗大小、載入、funPageWait、截圖、關閉頁面、釋放瀏覽器、寫html暫存檔、寫錯誤檔、刪除html暫存檔，label為'w-html2png: &lt;步驟&gt; failed')，reject與錯誤檔皆為固定訊息'&lt;步驟&gt; failed (錯誤類型[ 代碼])'(如'page.screenshot() failed (Error)'、'context.newPage() failed (Error)'、'write html file for funGetUrl failed (Error ENOTDIR)')，代碼僅於原錯誤帶有系統或Node錯誤碼時附上，啟動瀏覽器失敗者(含啟動前即拒絕之E_ENV、E_PW_VERSION、E_LOGON_GUARD，其detail為w-playwright之該錯誤)之label為'w-html2png: launch browser failed'而reject仍為'[錯誤碼] 說明'，不含Playwright或Node之原錯誤(使用端之funGetUrl所拋之錯誤與頁面錯誤則保留其訊息並遮罩憑證)；另頁面函式庫(lodash、wsemi)之本機檔案讀不到時，該次改自CDN載入而不視為失敗，label為'w-html2png: read local &lt;模組檔名&gt; failed, the page loads it from CDN'；未給時console.warn只輸出label與safe，預設null</p></td>
         </tr>
 
     
@@ -1166,7 +1166,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入臨時儲存繪圖用html檔之資料夾位置字串(相對於當前工作路徑)，僅設定opt.funGetUrl時會產生html暫存檔；給了而無效即reject，不論本次是否寫入：非字串或空字串為'invalid opt.fdHtml: must be a non-empty string'，只有空白為'… must be a non-blank string'，含NUL字元為'… must not contain a NUL character'，其中一段只有空白(如'a/ /b')為'… must not contain a blank path segment'，Windows上其中一段為保留名(如con、NUL)或以點、空白結尾者為'… must not contain a name that is reserved on Windows or ends with a dot or space'、最末段以外之名稱含控制字元或&lt;&gt;:&quot;|?<em>者為'… must not contain a parent folder name with control characters or &lt;&gt;:&quot;|?</em>'，預設'./_convertTemp'</p></td>
+            <td class="description last"><p>輸入臨時儲存繪圖用html檔之資料夾位置字串(相對路徑以呼叫當下之工作目錄為準，其後切換工作目錄不影響該次)，僅設定opt.funGetUrl時會產生html暫存檔；給了而無效即reject，不論本次是否寫入：非字串或空字串為'invalid opt.fdHtml: must be a non-empty string'，只有空白為'… must be a non-blank string'，含NUL字元為'… must not contain a NUL character'，其中一段只有空白(如'a/ /b')為'… must not contain a blank path segment'，Windows上其中一段為保留名(如con、NUL)或以點、空白結尾者為'… must not contain a name that is reserved on Windows or ends with a dot or space'、最末段以外之名稱含控制字元或&lt;&gt;:&quot;|?<em>者為'… must not contain a parent folder name with control characters or &lt;&gt;:&quot;|?</em>'，預設'./_convertTemp'</p></td>
         </tr>
 
     
@@ -1206,7 +1206,7 @@ testa()
                 </td>
             
 
-            <td class="description last"><p>輸入臨時儲存錯誤檔之資料夾位置字串(相對於當前工作路徑)；給了而無效即reject，條件與訊息同opt.fdHtml，不論本次是否寫入，預設'./_convertTemp'</p></td>
+            <td class="description last"><p>輸入臨時儲存錯誤檔之資料夾位置字串(相對路徑同opt.fdHtml，以呼叫當下之工作目錄為準)；給了而無效即reject，條件與訊息同opt.fdHtml，不論本次是否寫入，預設'./_convertTemp'</p></td>
         </tr>
 
     
@@ -1338,7 +1338,7 @@ testa()
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 20:31:16 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Jan 01 2027 01:28:34 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
