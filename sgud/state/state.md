@@ -2,8 +2,8 @@
 
 本檔記當前已開發功能之最新狀態(只記現況;過程見 `sgud/exp/experience.md`)。規則見 `sgud/rule/rulebook.md`。
 
-- 最近一次更新(fb1927,2026-12-30,晚於 1.0.138):寫檔失敗對外之代碼取 wsemi 所定者(R5);`URL` 物件以檢測時讀得之 `href` 使用、診斷三鍵型別不對者亦警告(R24);啟動前即被拒絕之啟動失敗亦記錄(R23 規則 5)。行為變更見 `rulebook_known.md`。
-- 最近一次驗證(fb1927):全套 35 個測試檔 740 passing、0 failing;修前紅 13 案,7 處修正各改回舊寫法皆轉紅;mutcheck 121 項殺 112、存活 9(補案轉被殺 5、等價 4)、逾時 0;標準圖與出圖之程式未動;eslint 0。發布前複驗(主控):假瀏覽器下隨機之網址選項 260 組(含覆寫 `toString`、`href` 每次不同之 `URL` 物件)與資料夾被檔案占用 40 組,現行皆 0 違反;單次出圖不累積記憶體。
+- 最近一次更新(hz2055,2026-12-31,晚於 1.0.139):關頁與逾時同時完成者不牽連同一瀏覽器之其他呼叫(R17 第 4 點);選項之存取器或 `browser-close-start` 之回呼內呼叫 `WHtml2png.close()` 者,該次即中止、底層只關閉一次(R12);頁面函式庫讀取失敗不快取,訊息經 `opt.funLog`;相對路徑於呼叫當時定案(R24);產生器函數不收為 `funPageWait`(R18 第 4 點)。行為變更見 `rulebook_known.md`。
+- 最近一次驗證(hz2055):全套 38 個測試檔 783 passing、0 failing;修前紅 26 案,22 處改回舊寫法 21 處轉紅、1 處等價;mutcheck 200 項(抽樣 200/201)殺 186,存活 13(補案轉被殺 8、等價 5)、逾時 1(重跑轉被殺);標準圖與出圖之程式未動;eslint 0。
 - 歷輪紀錄:`sgud/state/state_rounds_2026.md`。
 
 ## 功能現況
@@ -11,19 +11,19 @@
 | 功能 | 狀態 | 規則 | 測試檔 |
 |---|---|---|---|
 | HTML 轉 PNG(single/alive 兩模式、重試、錯誤字串) | 完成 | R1、R6、R7、R12 | `unit-WHtml2png`、`unit-render`、`unit-alive`、`unit-pageError`、`unit-errors`、`unit-localRes`、`unit-docExample`(JSDoc 範例) |
-| alive 之常駐瀏覽器:瀏覽器層錯誤不論是否還有重試次數皆作廢、使用中者不中斷、斷線清閒置計時器、`close()` 後不再啟動或開頁並立即結束等待重試者 | 完成(晚於 1.0.135) | R12、R17、R20 | `unit-aliveFake`(假瀏覽器)、`unit-alive`、`unit-ctxLimit` |
+| alive 之常駐瀏覽器:瀏覽器層錯誤不論是否還有重試次數皆作廢、使用中者不中斷、斷線清閒置計時器、`close()` 後不再啟動或開頁並立即結束等待重試者(含於選項之存取器、`browser-close-start` 之回呼內呼叫者) | 完成(回呼內之 `close()` 為 2026-12-31 hz2055) | R12、R17、R20 | `unit-aliveFake`、`unit-closeReentry`(假瀏覽器)、`unit-alive`、`unit-ctxLimit` |
 | alive 之 context 同時只供一個呼叫使用(截圖不受他呼叫之頁面影響);上限為常數 8(各 `scale` 合計,不開放選項,定案),逐出最久未用者;使用中者待釋放後才關;觀察事件 `context-evict`、頁面流程跳出時於 `finally` 關頁並釋放(R20 第 4 點)、`await` 世代之建立後比對世代(R20 第 5 點) | 完成(獨占租用為 2026-12-30 hp1975) | R25、R20、R12 | `unit-ctxExclusive`、`unit-tile`(真 chrome)、`unit-ctxLimit`、`unit-timeoutFake`、`unit-diagSteps`(假瀏覽器) |
 | 寬高與縮放之輸入檢查(先驗有效數值、無效者用預設〔縮放為 3,定案〕,再取整;縮放不取整);尺寸上限(模組常數:寬 100000、高 65536、縮放 1000、寬×縮放與高×縮放各 500000、寬×高×縮放² 1e8;逾者固定訊息、不回顯輸入、不啟動瀏覽器) | 完成 | R21 | `unit-inputCheck`、`unit-sizeLimit`(假瀏覽器＋真 chrome 恰等於上限) |
 | `opt.executablePath` 無效時之固定訊息(不回顯輸入) | 完成 | R22 | `unit-inputCheck`、`api-ensureBins`、`unit-errors` |
 | 各步驟失敗之固定訊息(`<步驟> failed (<錯誤類別>[ <code>])`;錯誤摘要經 wsemi `getDiag`;原錯誤只經 `opt.funLog`,未給者 console 只印固定詞彙;截圖與 `page.close()` 皆失敗時 reject 不含後者之原錯誤;凡啟動失敗皆恰記錄一則,含啟動前即被拒絕者;寫檔失敗之代碼取 wsemi 所定者) | 完成(啟動前之拒絕與寫檔之代碼為 2026-12-30 fb1927) | R23、R5 | `unit-diagScreenshot`、`unit-diagSteps`(假瀏覽器)、`unit-wpwLaunch`(子行程) |
-| 單次出圖允許時長 `opt.timeout`(每次嘗試;逾時分頁面層/瀏覽器層,限時關閉,確認歸屬後樹狀強制結束;未給或非預期輸入視為未給,流程與修前相同)與觀察回調 `opt.onTrace`;`closeBrowser` 於限時競賽後移除 `disconnected` 監聽(R17 第 6 點);逾時後放開使用端之 Promise(R17 第 7 點) | 完成(第 7 點之放開為 2026-12-30 hp1975) | R17、R12 | `unit-timeoutFake`(假瀏覽器＋假時鐘)、`unit-timeout`(真 chrome)、`unit-urlDetach` |
-| 頁面完成之判定(載入返回後等 `load` 與靜止窗,才檢查頁面錯誤、`funPageWait`、截圖;不依機器負載);`rejectOnPageError: true` 而 60 秒內未 `load`(`no-load`)者該次失敗並依 `retry` 重試(R18 第 3 點之例外;未給或非 `true` 者維持出圖);`funPageWait` 以(解析後之)值為真為完成,可為非同步函數(R18 第 4 點) | 完成(`funPageWait` 之非同步為 2026-12-30 hp1975) | R18、R7 | `unit-pageSettleFake`、`unit-pageNoLoad`(假瀏覽器＋假時鐘)、`unit-pageSettle`(真 chrome,頁內同步阻塞)、`unit-pageWaitFake`、`unit-pageWait`(真 chrome)、`unit-dist`;真 chrome 斷言頁內效果之案經 `test/tools/settledRun.mjs`(`unit-settledRun`) |
-| 頁面函式庫(lodash、wsemi)本機供應 | 完成 | R11 | `unit-cdnLibs` |
+| 單次出圖允許時長 `opt.timeout`(每次嘗試;逾時分頁面層/瀏覽器層,限時關閉,確認歸屬後樹狀強制結束;未給或非預期輸入視為未給,流程與修前相同)與觀察回調 `opt.onTrace`;`closeBrowser` 於限時競賽後移除 `disconnected` 監聽(R17 第 6 點);逾時後放開使用端之 Promise(R17 第 7 點);逾時當下頁面已由原流程關閉者不關瀏覽器(R17 第 4 點) | 完成(第 7 點之放開為 2026-12-30 hp1975;第 4 點之判定時點為 2026-12-31 hz2055) | R17、R12 | `unit-timeoutFake`、`unit-closeReentry`(假瀏覽器＋假時鐘)、`unit-timeout`(真 chrome)、`unit-urlDetach` |
+| 頁面完成之判定(載入返回後等 `load` 與靜止窗,才檢查頁面錯誤、`funPageWait`、截圖;不依機器負載);`rejectOnPageError: true` 而 60 秒內未 `load`(`no-load`)者該次失敗並依 `retry` 重試(R18 第 3 點之例外;未給或非 `true` 者維持出圖);`funPageWait` 以(解析後之)值為真為完成,可為非同步函數,產生器函數視為無效(R18 第 4 點) | 完成(`funPageWait` 之非同步為 2026-12-30 hp1975,產生器為 2026-12-31 hz2055) | R18、R7 | `unit-pageSettleFake`、`unit-pageNoLoad`(假瀏覽器＋假時鐘)、`unit-pageSettle`(真 chrome,頁內同步阻塞)、`unit-pageWaitFake`、`unit-pageWait`(真 chrome)、`unit-dist`;真 chrome 斷言頁內效果之案經 `test/tools/settledRun.mjs`(`unit-settledRun`) |
+| 頁面函式庫(lodash、wsemi)本機供應;檔案讀不到者該次由 CDN 載入並經診斷出口通知,不快取失敗,有缺之 context 用畢即關 | 完成(讀不到之處置為 2026-12-31 hz2055) | R11、R23 | `unit-cdnLibs`、`unit-libRoutes`(假瀏覽器) |
 | 瀏覽器一律經 w-playwright 啟動(唯一啟動點 `launchBrowser`;守門之 `--disable-features` 恰一串;啟動失敗 `[code] 說明`;不直接依賴 playwright／playwright-core) | 完成 | R19、R8 | `unit-wpwLaunch`(替身)、`api-ensureBins`(`next()` 真啟動)、`unit-dist`(dist 經 w-playwright) |
 | 套件自帶 chrome 經 `ensureBins`(wsemi `fsEnsureBins`,檔案組 `chrome`,釘選提交 `bf41fac5…`)取得;`opt.executablePath` 優先 | 完成(2026-10-29) | R2、R10、R14、R16 | `api-ensureBins`、`unit-binManifest`、`unit-dist` |
 | UMD 建置(dist;`toolg/gDistRollup.mjs` 以 `'./src'`、`'./dist'` 相對 cwd,依 dspec〈自有套件之發布與建置腳本〉;external 為 Node 內建＋`w-playwright`) | 完成(2026-11-02 改回標準寫法;2026-11-13 external 改 `w-playwright`) | R4、R8、R19 | `unit-dist`(副本＋指定 cwd 執行 toolg)、`unit-binManifest`、`unit-wpwLaunch`(globals/external 文字檢查) |
 | 平台限制(未給 executablePath 時限 Windows) | 完成 | R15 | `unit-errors` |
-| 選項經 wsemi `getOptReader` 讀取:一般之鍵(含 `onTrace`、`logDetail`、`funLog`)給了而無效用預設(`opt.debug` 時警告),`executablePath`、`fdHtml`、`fdErr` 給了而無效即拒;`retry` 只收 1~4294967295;stylesHead/scriptsHead 網址以屬性值逸出;全部選項於呼叫當下一次讀完;四個陣列鍵任一元素無效即整個鍵改用 `[]`、空白元素略過;`fdHtml`／`fdErr` 含空白或 Windows 保留名之路徑段即拒 | 完成(快照、元素規則與路徑段為晚於 1.0.135;診斷三鍵之警告與 `URL` 物件之 `href` 為 2026-12-30 fb1927) | R24、R1、R22 | `unit-optRead`、`unit-optSnapshot`、`unit-buildHtml` |
+| 選項經 wsemi `getOptReader` 讀取:一般之鍵(含 `onTrace`、`logDetail`、`funLog`)給了而無效用預設(`opt.debug` 時警告),`executablePath`、`fdHtml`、`fdErr` 給了而無效即拒;`retry` 只收 1~4294967295;stylesHead/scriptsHead 網址以屬性值逸出;全部選項於呼叫當下一次讀完;四個陣列鍵任一元素無效即整個鍵改用 `[]`、空白元素略過;`fdHtml`／`fdErr` 含空白或 Windows 保留名之路徑段即拒;三個路徑鍵之相對路徑於呼叫當下轉為絕對 | 完成(快照、元素規則與路徑段為晚於 1.0.135;診斷三鍵之警告與 `URL` 物件之 `href` 為 2026-12-30 fb1927;路徑定案為 2026-12-31 hz2055) | R24、R1、R22 | `unit-optRead`、`unit-optSnapshot`、`unit-buildHtml`、`unit-cwdSwitch`(子行程) |
 | 失敗後是否再試由呼叫端判定 `opt.funRetry`(恰回傳 `false` 即以該次之失敗結束) | 完成(2026-12-30 hp1975) | R26、R24 | `unit-funRetry`、`unit-optRead`、`unit-optSnapshot` |
 
 - 外部執行檔:`bin/chrome/portable.zip.001`~`008`(入 git、不入 npm 包)、`bin/manifest.json`(1 組 107 檔,421,065,985 位元組;組識別 `732088aa8aeb2be51a145a68b27b0fa247c111141a08f5437fef9af02977e797`)。主幹已無 `chrome/`(`git ls-files chrome` 為 0 檔)。

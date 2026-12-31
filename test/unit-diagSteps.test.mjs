@@ -54,6 +54,20 @@ let run = async (opt) => {
     return { r, logs, cons: cap.calls }
 }
 
+//noCwd, 執行f期間取工作目錄一律拋錯(如該資料夾已被刪除), 結束後還原
+let noCwd = async (f) => {
+    let keep = process.cwd
+    process.cwd = () => {
+        throw Object.assign(new Error('ENOENT: no such file or directory, uv_cwd MARK-CWD-1927'), { code: 'ENOENT' })
+    }
+    try {
+        return await f()
+    }
+    finally {
+        process.cwd = keep
+    }
+}
+
 //assertNoSecret, reject不含原錯誤之外來值(R23)
 let assertNoSecret = (s, extra = []) => {
     for (let v of [...secrets, ...extra]) {
@@ -378,31 +392,16 @@ describe('unit-diagSteps', function() {
 
     it('寫html暫存檔之步驟自身拋錯(取工作目錄失敗) -> 固定訊息帶其代碼, 該錯誤交funLog, 不呼叫funGetUrl', async function() {
         //spec: 規則R23: 各步驟之失敗皆為固定訊息, 原錯誤只交funLog
-        let cwd0 = process.cwd
         let n = 0
-        let r = null
-        let logs = null
-        try {
-            ({ r, logs } = await run({
-                mode: 'single',
-                fdHtml: path.relative(process.cwd(), fdTest), //相對路徑者於該步驟才取工作目錄
-                onTrace: (ev) => {
-                    if (ev.type === 'step' && ev.step === 'write html file for funGetUrl') {
-                        process.cwd = () => {
-                            process.cwd = cwd0
-                            throw Object.assign(new Error('ENOENT: no such file or directory, uv_cwd MARK-CWD-1927'), { code: 'ENOENT' })
-                        }
-                    }
-                },
-                funGetUrl: () => {
-                    n++
-                    return 'http://127.0.0.1:9/x'
-                },
-            }))
-        }
-        finally {
-            process.cwd = cwd0
-        }
+        let fdHtml = path.relative(process.cwd(), fdTest) //相對路徑者須取工作目錄
+        let { r, logs } = await noCwd(() => run({
+            mode: 'single',
+            fdHtml,
+            funGetUrl: () => {
+                n++
+                return 'http://127.0.0.1:9/x'
+            },
+        }))
         assert.strict.equal(r.e, 'write html file for funGetUrl failed (Error ENOENT) in write html file for funGetUrl\n')
         assert.strict.equal(logs.length, 1)
         assert.strict.deepStrictEqual(logs[0].safe, { step: 'write html file for funGetUrl', attempt: 1, errType: 'Error', errCode: 'ENOENT' })
@@ -410,6 +409,23 @@ describe('unit-diagSteps', function() {
         assert.strict.equal(n, 0)
         assert.strict.equal(env.launches.length, 0)
         assert.strict.deepStrictEqual(fs.readdirSync(fdTest), ['blocker'])
+    })
+
+    for (let mode of ['single', 'alive']) {
+        it(`${mode}: 取不到工作目錄而本次用不到fdHtml與fdErr -> 照常出圖`, async function() {
+            //spec: 規則R24〈路徑於呼叫當時定案〉: 取不到工作目錄者, 用到該路徑之步驟才失敗
+            let { r, logs } = await noCwd(() => run({ mode, fdHtml: undefined, fdErr: undefined }))
+            assert.strict.equal(r.ok, true, r.e)
+            assert.strict.deepStrictEqual(logs, [])
+        })
+    }
+
+    it('取不到工作目錄而executablePath為相對路徑 -> 固定訊息, 不啟動瀏覽器', async function() {
+        //spec: 規則R22: 不是既有檔案者之訊息為固定詞彙
+        let executablePath = path.relative(process.cwd(), path.join(fdTest, 'no-such.exe'))
+        let { r } = await noCwd(() => run({ mode: 'single', executablePath }))
+        assert.strict.equal(r.e, 'invalid opt.executablePath: must be an existing file')
+        assert.strict.equal(env.launches.length, 0)
     })
 
     it('交給funGetUrl之html暫存檔含本次之html', async function() {

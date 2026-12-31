@@ -2,160 +2,14 @@
 
 本檔為執行工作時特有之累積經驗,留給後續之嘗試、執行與判斷,由agent自行編列、擴充與維護.
 
-## 2026-10-14/16 審計 run01
+較早之章節於 2026-12-30 抽出至下列各檔(只搬移,標題與內容不變),需要時以項次或代號 Grep:
 
-### 不要下載真 Chrome(約 200MB)
-- 預設 Chrome 依 cwd 定位(現況),cwd=repo 根時用 `chrome/portable/…/138.0.7204.97/chrome.exe`,不觸發下載;**cwd 改到別處就會開始自 GitHub 下載**。
-- 凡可能觸發下載之探測/測試,一律於子行程以 `node --import <fetch 替身>` 預載全域 fetch 替身:wsemi `fsDownloadFile` 用全域 `fetch`,src 與 dist(內嵌 wsemi)皆可被攔截,不需改產品碼。審計用之替身與假分片產生器:`tmp/probe/stub/fetch-stub.mjs`、`tmp/probe/stub/make-fake-shards.mjs`(zip 頂層須為 `portable/`,與真檔一致)。
-- 跨行程競態要重現,假分片須節流(每片約 400ms);不節流時視窗太窄。
+| 檔 | 內容 |
+|---|---|
+| `experience_launch.md` | 審計 run01(不下載真 Chrome、擷取 html 而不開瀏覽器)、實作 run03(測試注入與安全網、junction)、bin-html2png(以 wsemi `fsEnsureBins` 供檔)、pm-h2p(改經 w-playwright 啟動,規則 R19) |
+| `experience_timeout.md` | h2p60(`opt.timeout`、瀏覽器卡死之處置、假瀏覽器與假時鐘)、h2p236(頁面完成之判定)、h2p1079(context 上限、尺寸、固定訊息、負載試驗) |
 
-### 擷取實際組出之 html 而不開瀏覽器
-- 給 `opt.funGetUrl`,於回呼中讀出暫存 html 後拋錯、`retry:1` → 可逐字取得 `g`,一格只需數毫秒(`tmp/probe/p01-template.mjs`)。
-
-### 頁面端結果之語意斷言
-- 頁內自檢後把整頁塗綠/紅,未塗(白)代表腳本壞掉;自檢碼本身以 `String.fromCharCode` 組期望字串,避免自身含 `$` 或 `<`。PNG 以 zlib 自解碼(`tmp/probe/lib/png.mjs`)取中心色/非白像素,不逐位元。
-
-### Git Bash 與 node 之路徑
-- `$(pwd)` 得 `/c/...`,交給 node 之 `--import file:///…` 會 ERR_INVALID_FILE_URL_PATH;用相對路徑或 `pwd -W`(Windows 形式)。
-
-### 下游
-- 依賴本套件者(本機自有套件庫內)只有 w-hc2png:引 main(dist,外部化),測試深層引用 `w-html2png/src/autoDownloadFiles.mjs`;其繪圖碼依賴模板之 `_`(lodash)。改 `exports`、模板函式庫、autoDownloadFiles 之回傳形狀前須評估。
-- 兄弟套件 8 個(w-kriging、w-html2docx、w-docx2pdf、w-ffmpeg、w-docx2html、w-docx-split、w-process-status、w-dwload-dlp)沿用相同 autoDownloadFiles 樣式,不是本套件之下游。
-
-### 建置驗證
-- `toolg/gDistRollup.mjs` 寫死 `./src`、`./dist`(相對 cwd):驗證時把 src 與該腳本複製到 `tmp/build/<變體>/`,以 spawn 明定 cwd 執行,絕不在 repo 根跑(會清空 repo 之 dist)。(2026-11-02 依 dspec〈自有套件之發布與建置腳本〉撤,改回標準寫法)
-
-## 2026-10-16 實作 run03
-
-### 測試注入與安全網
-- 下載核心以依賴注入測試:`ensureChrome({ manifest, fdChromeRoot, legacy:false, ... })`,清單指本機分片伺服器(埠 9040)之假分片;**一定要 `legacy:false`**,否則在 repo 內會命中 repo 自身之 `chrome/portable`(舊版面唯讀查找)而不下載,測試看似通過其實沒驗到。
-- 會觸及公開 `autoDownloadFiles` 之子行程一律 `--import test/tools/fetchBlock.mjs`(只放行 127.0.0.1/localhost);在行程內開真 Chrome 之測試檔頂部 `import ./tools/fetchBlock.mjs`。
-- 求「修前紅」時以 HEAD 之 src 加墊片(tmp/before-shims/,行為等價於 HEAD)逐檔跑 mocha(一檔載入失敗會中止整批),全程 `NODE_OPTIONS=--import=<fetchBlock>`;HEAD 依 cwd 定位,`tmp/before/chrome` 以 junction 指向 repo/chrome,事前事後比對受版控分片雜湊。
-
-### junction 之刪除
-- 刪 junction 一律 `fs.rmdirSync(link)`(或 `cmd //c rmdir`),不跟隨刪除目標;含 junction 之資料夾先逐一移除 junction 再遞迴刪除。
-
-### 下游驗證(w-hc2png)
-- 不改其 repo:複製(不含 node_modules/.git/tmp)至 tmp/hc2png,node_modules 逐項 junction 指回原處,唯 w-html2png 指向 tmp/stage/w-html2png(由新 src 建出 dist);stage/chrome 以 junction 指向 repo/chrome(新版之舊版面唯讀查找即可找到)。
-
-### 外審派工
-- opencode(deepseek)之 `bash:"ask"` 在非互動下被拒後,模型即結束、無產出;`bash` 改為指令樣式物件(`{"git *":"allow",...}`)實測無效。可行作法:維持 ask,並在提示詞文首明示「不要嘗試任何 shell 指令,改讀預先產出之 diff 檔」。
-- opencode 讀 repo 以外之路徑會觸發 external_directory 詢問而被拒、模型即結束:派工前把背景文件複製進 repo 之 ./tmp 並改提示詞路徑;glob 工具看不到 node_modules(.gitignore),要在提示詞給明確路徑以讀檔工具直接讀。
-- codex 以 `sandbox:read-only` + `--output-last-message <報告路徑>` 讓報告由 CLI 落檔,不需給寫入權。
-
-### 其他
-- `npm i lodash@^4.17.21` 實際裝入 4.18.1 並寫成 `^4.18.1`(與 CDN 現版相同),使「頁內 _.VERSION 等於本機版本」之斷言無法分辨本機或 CDN;改以 `context.setOffline(true)` 斷言才有分辨力。
-- H3(alive 每次新 context)實測中位數 694ms vs 重用 634ms(+約 10%),依裁示未採。
-
-## 2026-10-29 bin-html2png(改用 wsemi fsEnsureBins 之檔案組)
-
-上兩節中「chrome 依 cwd/套件根之 `chrome/` 定位」「`ensureChrome`/`legacy:false`」「w-hc2png 測試以 junction 指 repo/chrome」等已隨自寫下載移除而不適用;現況見 `sgud/state/state.md`。
-
-### 組之內容
-- 舊碼直接啟動 `portable/App/Chrome-bin/<版本>/chrome.exe`(playwright 自給 user-data-dir),不經 `GoogleChromePortable.exe`;只含 `Chrome-bin/` 之組出圖與舊 portable 逐像素相同(testa、testb 對基準圖差 0)。查證腳本作法:以 `bin/chrome` 分割硬連結建本地鏡像 → `ensureBins({ cacheDir, mirror, offline:true })` → 兩個 chrome 各出圖比對。
-
-### 測試供檔
-- 出圖測試以 `test/tools/binEnv.mjs` 之 `await setBinEnv(tag)`:鏡像為 `bin/chrome` 分割之硬連結(不佔空間;只刪連結不動原檔;**不可對硬連結檔做竄改類測試**,竄改一律用假組或複本),組放預設快取 `<repo>/bin-cache/`(各測試檔共用)。冷跑(無 bin-cache)時 8 個 worker 各自解出再發布('exists'),約 +10 秒。
-- 取得邏輯之測試用 `test/tools/fakeBundle.mjs`(同形小組:3 分割、5 成員＋1 個不列入之檔),假套件根為 `src/ensureBins.mjs`、`src/pkgRoot.mjs` 之副本＋假清單(`getFdPkg` 須 package.json 之 name 為 w-html2png),故變異 src 仍會被測到。
-- fsEnsureBins 之同程序併發共用以「來源設定相同」判定,`fetch` 為每次新建之閉包時不共用('solo');併發測試須傳同一 fetch 參照。WHtml2png 不傳 fetch,故併發首呼叫共用同一次取得。
-- 平行全套下各 worker 之首次校驗(雜湊 421MB)同時發生,會放大產品既有之頁面事件競態(`pageerror` 晚到、load 內塗色未入截圖);`setBinEnv` 於 before 先取得校驗一次使其不與出圖重疊。舊碼(定位只看完成標記)無此負載。
-
-### 頁面事件競態之查證法
-- 負載試驗:7 個行程反覆雜湊 `bin/chrome` 分割(CPU＋磁碟),單鎖內交替跑修前副本與現行碼之同一測試檔,比對失敗次數(`unit-pageError`「page errors are retried」舊 8/10、新 8/10 → 既有競態)。
-- 歸因試驗須在他套件未佔另一槽時做;同時段他套件之變異測試會使失敗率劇烈上升(12 次中 9 次),結果不可用於歸因。
-- 純 playwright 仿 single 流程(goto file://、頁尾 inline 拋錯、networkidle)20/20 於 goto 完成前收到 `pageerror`,故競態不在 playwright 之基本送達;下一步應在 WHtml2png 流程(`routeLibs` 之 route 攔截、模板)內以觀察回調記錄事件時點。(已查明,見〈2026-11-03 h2p236〉:該次仿製沒有 1.37MB 之 `wsemi.umd.js`,解析時間短,故重現不了。)
-- mocha 之 JSON 報告(`--reporter json`)便於重複跑時收集失敗之案;要留失敗訊息時另存 `failures[].err.message`(本輪未存,事後無法回看)。
-
-### 修前副本
-- `git archive HEAD -- . ':(exclude)bin' ':(exclude)chrome'` 解到 `./tmp/<任務>/before/`,分割硬連結、`chrome/portable` 由分割解出、`node_modules` 以 junction 指回 repo;舊碼需 `w-zip`,以 `npm i --no-save w-zip@1.0.49` 暫裝(不改 package.json/lock),結束 `npm i` 清除。刪副本前先 `cmd //c rmdir` 拆 junction 並回驗 repo 之 node_modules 完好。
-
-## 2026-11-03 h2p60(opt.timeout:單次出圖允許時長與瀏覽器卡死之處置)
-
-### 測試鎖排隊久時的持鎖工作行程
-- 測試鎖三槽被他套件 `npm test` 占用逾 1 小時時,每次迭代都重排隊不可行。作法:`nohup node <主控之測試鎖工具 quiet-run.mjs> --lock --name <名> --timeout 7200 -- node tmp/<名>/worker.mjs &`(detached),排到鎖後 worker 才開始,依序執行 `tmp/<名>/cmd/*.json`(`{id,args,env,cwd,timeoutSec}`),結果寫 `tmp/<名>/out/<id>.log|.done`,收到 `{quit:true}` 或閒置逾時即結束釋放;新指令檔按檔名排序即時被撿。不要在 worker 內再包 `quiet-run --lock`(同套件同時只能持一槽,會自己等自己)。背景指令時限(10 分鐘/2 小時)會殺掉排隊中的 quiet-run,故排鎖本身必須 `nohup`。
-
-### 暫停真 chrome 的實測證據(只動本輪自己啟動者)
-- Node 無跨平台暫停行程 API;psutil 未安裝時以 Python 標準庫 `ctypes`:`CreateToolhelp32Snapshot` 取父子關係 + `OpenProcess(PROCESS_SUSPEND_RESUME)` + `ntdll.NtSuspendProcess/NtResumeProcess`(`tmp/h2p60/susp.py`,以 driver 的 node pid 為根,找其子 chrome.exe〔=main〕與後代〔renderer/gpu/utility〕)。暫停前後都列出 main pid,清理只 `taskkill /T /F` 自己的 main。
-- 暫停 renderer(main 仍可回應):頁面仍關得掉,下一次嘗試在 `context.newPage()` 才卡住 → 重啟;故救回同一張圖需 `retry` ≥ 3。暫停 main:`browser.close()` 不返回,須強制結束。
-
-### 取得瀏覽器主程序 pid
-- playwright 的 `browser.newBrowserCDPSession()` 送 `SystemInfo.getProcessInfo`,`processInfo.find(type==='browser').id` 即 chrome 主程序 pid;卡死後 CDP 不回應,故須在啟動後立即取(每世代一次)。取 pid 本身也要限時(`timeProbe`),否則卡住的瀏覽器會讓取 pid 一起卡住。
-
-### 假 playwright 瀏覽器與假時鐘(unit-timeoutFake)
-- 取代 `chromium.launch`(`test/tools/fakeChromium.mjs`),主程序 pid 指向測試啟動的真實空轉 node 行程,強制結束是否生效以該行程 `exit` 事件驗證;「pid 被重用」以「瀏覽器已斷線但 pid 指向仍存活的空轉行程」模擬,斷言該行程未被殺。
-- `node:test` 的 `mock.timers.enable({ apis: ['setTimeout'] })` 只換 `setTimeout/clearTimeout`;`setImmediate` 仍真,故 `await new Promise(setImmediate)` 可作「讓 microtask 跑完」之同步點;`tick(ms)` 後必 flush 才可斷言。被測碼註冊計時器發生於 microtask 內,tick 前要先 flush(或等其前一個 trace 事件後再 flush)。
-- **不要逐案 `mock.timers.reset()`/`enable()`**(h2p60 查出之偶發懸置,根因為推斷、以修前後失敗率佐證):Node 24 的 `reset()` 原始碼只把執行佇列 `shift` 清空,未重設各計時器的 `priorityQueuePosition`;推斷前一案被放棄之嘗試(orphan)其後才跑到的 `clearTimeout(舊計時器)` 會以殘留位置對新佇列 `removeAt`,把下一案的計時器(如 10 秒關閉限時)移除,該案即永遠等不到(未逐行驗證 `#clearTimer`)。現象:單獨跑過、同組連跑時 8/8 懸置、`--grep` 切換又過;改為整檔啟用一次後同檔連跑 10 次 10/10 通過。作法:整檔 `before` 啟用一次、`after` 才 reset,各案只相對推進;需真計時器的案放最後(案內 `reset()`)。
-- 等事件的陷阱:`waitCount('step', n + 1)` 若該事件已全部發生則永遠不來,改用帶謂詞的 `wait('step', e => e.attempt===2 && e.step==='funPageWait')`。
-- 真 chrome 的並發測試要「事件放行」另一個呼叫時,頁面端不可持續輪詢網路(`networkidle` 會等不到);改以 `funGetUrl` 回本機同源頁,`funPageWait` 內同步 XHR 讀 `/ready`(在 networkidle 之後才執行)。
-
-### 輸入檢測
-- `opt.timeout` 以 wsemi `isenum(v, { use: 'positive', max: 2147483647 })` 判定、`Number(v)` 取值(數字字串有效,`'10s'`、`0`、負數、`Infinity`、超上限皆視為未給);`'positive'` 為 `gt:0`,與 `'timer'`(含 0)不同。
-
-## 2026-11-03 h2p236(頁面完成之判定:networkidle 早於頁尾腳本)
-
-### 查根因的作法
-- **不改 src 取事件時點**:探測腳本包裝 `chromium.launch` → `browser.newContext` → `context.newPage`(playwright 物件之實例屬性可覆寫),對頁面掛 `load`、`pageerror`、`console`、`request`、`requestfinished`,並包 `goto`、`setContent`、`waitForLoadState`、`evaluate`、`screenshot`,以同一 `Date.now()` 記時;src 副本與 repo 共用同一個 playwright-core(副本之 `node_modules` junction,Node 解析為實體路徑),故包裝對副本之 src 同樣生效。
-- **`networkidle` 不是頁面事件**:`coreBundle.js` 之 `_startNetworkIdleTimer` 是 Node 端 `setTimeout(500)`,無進行中請求即起算,與 `load` 無關。讀 playwright 內部時直接 Grep `lib/coreBundle.js`(1.61 起 server/client 同檔,無 `lib/server/frames.js`)。
-- **決定性重現不需負載**:`execJsHead` 同步阻塞 1500ms(解析器停住、無網路活動)→ `setContent` 於 1518ms 返回、`pageerror` 與 `load` 於 2660ms 才到;3/3 漏判。「負載」只是把解析時間拉長到 500ms 以上之一種方式。負載下之實例:wsemi 請求結束 1129ms → 載入返回 1632ms(恰 +503)→ 頁尾腳本 1927ms → `pageerror` 1930ms → `load` 1949ms,而截圖開始於 1632ms。
-- **同步阻塞重現不了「白圖」**:主執行緒被 JS 佔住時,截圖要等它放開,放開後頁尾同步塗色已完成,修前也是綠(`unit-pageSettle` 之頁尾塗色、html 內容、`load` 內塗色 6 案修前即綠)。真實之白圖發生在主執行緒閒置而解析器仍停住之時(推測為大型腳本於背景執行緒編譯,未實測);修前會紅之塗色案要用「計時器塗色」,或以假瀏覽器閘門斷言順序。
-- **未讀取 body 之 `fetch` 不算結束**:`fetch(url).then(paint)` 未讀 body 時 `requestfinished` 不發生(實測等滿 60 秒,`page-settled` 為 `busy`),playwright 之 `networkidle` 同樣視為進行中;測試要 `res.text()`。
-
-### 測試
-- 假瀏覽器之 `page.waitOrder(name, n)`、`page.emit(ev, arg)`、`cfg.nav`/`cfg.load`/`cfg.settle` 閘門可排出「`networkidle` → 頁面錯誤 → `load`」等順序。`mock.timers.setTime()` 只推進 `Date` 不觸發計時器,可驗「頁內計時器先於上限返回」之分支。
-- 「失敗不報錯而只是不等」之設計(如頁內等待函數打包後失效)須以 `page-settled` 之結果斷言,否則整段保證無聲失效(`unit-dist` 已加)。
-
-### 排鎖
-- `quiet-run --lock-exclusive -- node batch.mjs <批次json>`:批次檔於取得鎖後才讀,排隊期間可持續補項目,取得一次獨佔就把要獨佔做的事做完,不重排。
-- 負載試驗須於凍結碼,獨佔排隊可達 1～3 小時(本輪 17:45 排、撤回後 19:30 再排、21:04 才取得;他套件 `npm test` 單次近 2 小時):**先以一般鎖跑完決定性測試、變異與 5 次全套,再排獨佔**,批次依優先序排,時限到可中止而以完整輪計次。
-- 壓力下單輪(8 檔子集)約 35 秒;全套約 65 秒。
-
-### 修前副本之鏈結
-- Git Bash 以 `cmd //c mklink //J` 建 junction 時,雙引號內 `\\$d` 之 `$` 被跳脫而字面化,建出 `h2p236$d$sub` 之連結;改以 `.mjs` 之 `fs.symlinkSync(target, link, 'junction')`。刪除前以 `lstatSync().isSymbolicLink()` 不跟進列出,`fs.rmdirSync` 只拆連結本身。
-
-### 工具
-- ESLint 8 以非 ASCII 絕對路徑為參數時回「No files matching」;以 `quiet-run --cwd <repo> -- npx eslint --ext .mjs src test` 之相對路徑執行。
-- 1.0.53 以前之 `downloadFiles` 自 `github.com/yuda-lyu/w-html2png/raw/refs/heads/master/chrome/` 下載;1.0.54 起釘 `5ebfb11f…`。查舊版下載來源用 `git grep -n "github" <提交>^ -- src`。
-
-## 2026-11-13 pm-h2p(改經 w-playwright 啟動,規則 R19)
-
-### 帳號鎖定之安全紀律下如何試跑
-- 自帶 Chrome 138 早於 153(上游:152 不觸發、153 起觸發),但仍先做**一次受控啟動**(經 w-playwright、`W_PLAYWRIGHT_LOGON_GUARD=1`)並以 `cscript //nologo <badpw 讀取腳本> <帳號>` 前後讀錯誤次數(0 → 0),才跑會大量啟動之全套;全套以 `mocha --parallel --jobs 4` 限並行數——登入守門只在行程內依序,跨行程同時讀到 0 會同時啟動,限 jobs 即限「守門擋下前可能之最大增量」。
-- **修前對照不得以 playwright 直接啟動真瀏覽器**:新接線測試之 `executablePath` 取「存在之非執行檔」(測試檔自身),未經替身之啟動於 `CreateProcess` 即失敗(`spawn EFTYPE`),不起任何程式,修前之紅與變異之紅皆可安全取得;修前副本以 `git archive HEAD src toolg package.json` 解到 `./tmp/`,其 `node_modules` 由上層 repo 解析,不必建 junction。
-
-### 測試之改寫
-- **w-playwright 呼叫替身之前有非同步前置**(環境、版本、登入守門開啟時以 cscript 讀錯誤次數,約 0.1～1 秒):修前 `chromium.launch` 於 `getGen`／`acquire` 當下同步被呼叫,假時鐘之測試在 `step: strategy.acquire` 後即 `tick` 而預設「啟動已發起」;遷移後 13 案失敗(`env.launches[0]` 為 undefined、逾時落在錯的步驟)。修法為事件同步 `env.waitLaunch(n)`(假 BrowserType 之 launch 被呼叫才解決),不改斷言、不加延時;未開登入守門時前置只有 microtask,故此類失敗只在守門開啟之環境現形。
-- 替身之拋錯由 w-playwright 轉為 `E_LAUNCH`(固定詞彙),原錯誤不入訊息;`unit-dist` 原以「錯誤訊息含執行檔路徑」斷言所啟動者,改以預載(`test/tools/recordLaunch.mjs`)於子行程內 `createRequire(<dist 檔>)('w-playwright').setBrowserTypeForTest(...)` 記錄——須自 dist 檔之位置解析,才與 dist 之 `require('w-playwright')` 共用同一模組實例。
-- 登入守門之拒絕路徑以子行程設 `W_PLAYWRIGHT_LOGON_GUARD=1`、`USERDOMAIN` ≠ `COMPUTERNAME`(w-playwright README:非本機帳號即讀不到而拒絕)取得,不需讀內部模組,且只會更嚴、不放寬父行程之守門。
-- `unit-timeoutFake` 之「同一世代同時兩個瀏覽器層逾時」案有除錯用之真實計時器(`realSetTimeout` 8 秒印 `DBG`),其 `clearTimeout` 於假時鐘下清不掉,整檔跑超過 8 秒即於輸出末尾印一行 `DBG`(既有,非失敗)。
-
-### 驗證
-- 基準圖之精確比對:以 `tmp/` 探測腳本自 `test/unit-WHtml2png.test.mjs` 抽出 testa、testb 之 html 重出,與 `test/test-scla.b64`、`test-sclb.b64` 比對 base64 逐字相同(差異像素 0)——同 Playwright 1.64.1、同參數只多守門之 `--disable-features`,Chrome 138 輸出不變。
-- wsemi 1.9.64 起 `E_OFFLINE_MISSING` 之訊息只列組名並指向「this error 之 `missing` 欄位」,但 `WHtml2png()` 以字串 reject、無此欄位,透傳會誤導,故該碼之字串由 `getBundledChrome` 之接收處自組(只含組名與「呼叫 `ensureBins()` 讀 `err.missing[]`」);檔案組之 `err.missing[0].bundle` 為 `{ id, files[], archives[] }`(`files[]` 逐成員 `path/sha256/size/missing/cachePath/mirrorPath`,`archives[].parts[]` 為各分割 `name/sha256/size/url/mirrorPath`,`archives[].archive` 於分割型為 null),假組(`fakeBundle`)測試以此驗逐成員與分割。
-
-## 2026-12-12 h2p1079(context 上限、尺寸 K3、executablePath 固定訊息、截圖診斷出口、負載下三項偶發失敗)
-
-### `browser.close()` 不是「斷線」之時點(排程第 377 項)
-- Playwright 之 `browser.close()` 於連線斷開(`disconnected`)後,仍等瀏覽器行程結束與刪除暫存設定檔才返回;負載下實測斷線 19ms 而 `close()` 返回 15177ms。逾時處置若只等 `close()` 返回,10 秒判為關不掉,此時 `isConnected()` 已為 false,不殺(`no-pid`/`gone`),`browser-close` 卻記 `closed: false`——與實況不符。修法:監聽 `disconnected`(於呼叫 `close()` 之前掛上),先到者為準(R17 規則 6)。
-- 查法:在修前鏡像根放一個探測測試,包裝 `browser.close` 並對 `disconnected` 記時(`Date.now()` 同源),負載下跑數次寫 jsonl;再以假瀏覽器之 `cfg.close = 'slow'`(立即斷線、`close()` 待閘門放行)決定性重現,不靠負載。
-- 派工書所寫之失敗點(`context.newPage()` 之步驟事件)與主控歷史紀錄不符,實為 `unit-timeout.test.mjs` 之 `browser-close.closed === false`;先查歷史紀錄之行號再假設根因。
-
-### 負載試驗之設計
-- 以「每個 node 行程之事件迴圈每 1000ms 阻塞 400ms」(`NODE_OPTIONS=--import` 預載)＋6 個低優先權之 CPU 壓力行程跑全套 15 檔,13 分未完成而被收掉(無負載 80 秒);`--reporter json` 只在結束時寫檔,懸置即全無資料(模式 B 同樣 13 分未完)。`--reporter json-stream` 與 `--parallel` 互斥(mocha 12.0.3 起即報錯離開,0 案);改為每檔各起一個 mocha 行程同時並行(與 `--parallel` 每檔一個 worker 同),各以 `--reporter json --reporter-option output=<檔>` 落檔,無報告檔之檔即未完成者;並只跑與偶發失敗相關之檔。
-- 獨佔鎖(`--lock-exclusive`)擋住全機他套件之測試;連續多輪時每輪之間 `sleep` 數十秒,讓排隊者取得鎖,否則下一輪於上一輪釋放之同一秒即取得,他套件與自己之一般鎖工作(紅測)一直排不到。要中止批次時只結束迴圈之 shell(`kill <bash pid>`),進行中之那一輪照常收尾。
-- 獨佔請求排隊期間,新之一般鎖請求一律讓行;而整段持鎖之工作(mutcheck 跑完全部變異才釋放)在前時,獨佔要等它們全部結束。故排隊前先看鎖之持有者(鎖目錄 `pkg/` 下各套件之 `owner.txt`、`queue/`):有整段持鎖之長工作時先不排,待自己之一般鎖工作做完再排,否則自己與他組之測試一起被擋。
-- 主控之 mutcheck 只取它自己之 repo 鎖(防同一工作樹兩個 mutcheck),不取測試鎖;要與獨佔負載輪、他組測試排隊者,一律以 `quiet-run --lock` 包起來執行。曾以串接腳本直接起之,於負載輪排隊期間逕自跑基準,所幸尚未改寫 src 即察覺終止(journal 之 `current` 為 null、src 之 sha256 與 `orig/` 相同)。
-- 改 `quiet-run` 之引數後以 `ps -ef` 看實際命令列:曾把 `--lock-wait 7200 --name` 改成 `--lock-wait 7200--name`(漏空白),等待秒數成 `NaN`,只見 Node 之 `TimeoutNaNWarning`,排隊本身照常而不報錯。
-
-### 測試寫法
-- 修前鏡像根:`git archive HEAD src` 解至 `tmp/` 下,紅測時測試檔與 `test/tools/` 用現行版(新案依賴假瀏覽器之新開關),`package.json` 一併複製;`node_modules` 向上解析至 repo 根。
-- context 上限之測試以假瀏覽器之 `newContext` 記錄每個 context(含 `deviceScaleFactor` 與 `closed`),以「開著者之數目」與「被關閉之 scale 次序」斷言;同一 context 被兩個呼叫並用時,頁面與呼叫之對應不定,以 `Promise.race`/`Promise.all` 等頁面而不假設次序。
-- 診斷出口之測試把假錯誤訊息塞入假憑證(網址帳密)、假路徑、協定字樣,斷言 reject 與錯誤檔不含任一字樣,`funLog` 之 detail 含原錯誤而網址帳密已遮(本輪只斷言網址帳密被遮;一般路徑是否被遮未斷言,依 wsemi `getDiag` 之規格)。
-- dspec D5 之共用語料接線:先列出語料全部 `wire` 案(`corpus.cases.filter((c) => c.wire)`),逐案讀其 `make`／`call`:以 `getDiagSecrets(ctx.src())` 登錄秘密者(本套件未宣告秘密來源)、綁定宣告之 `codes`／`types` 者、測本套件未用之函數者才是不適用;其餘一律經真實呼叫點跑(假瀏覽器之 `cfg.screenshot` 為函數,拋出語料之值)。初版只接 T07／K09／C01,把 P01(存取器不得被執行,不需秘密)一併歸為不適用,事後逐案盤點才補上。
-- mutcheck 之存活者多為「本輪新寫而只有成功路徑之案」:先斷線再逾時之關閉、被逐出者關閉失敗、context 建立失敗、同一 scale 重用、截圖選項之值、已放棄嘗試之截圖錯誤;補案時順帶給假瀏覽器加開關(`newContext: 'reject1'`、`contextClose: 'reject'`、`screenshot` 為函數、記錄 `screenshotOpts`)。收集未處理之拒絕要自己掛 `unhandledRejection`(mocha 不把案內之未處理拒絕判為失敗),等兩輪 `setImmediate` 後再比對。
-- 交付前跑 eslint(`node node_modules/eslint/bin/eslint.js -c .eslintrc.js --no-eslintrc <檔>`):本專案規則 `promise/param-names` 要求 `new Promise((resolve) => …)`,寫成 `(r) =>` 即報錯;本輪於全套 ×2 之後才跑而須再重跑該檔。
-- 負載下之真 chrome 案(236/183 與 `unit-timeout` 頁內等待卡住):失敗皆為「前提沒到」而非受測性質錯——`load` 逾 60 秒使 `page-settled` 為 `no-load`、產品依 R18 續往下(頁尾腳本未執行:頁面錯誤漏判、圖為白),或 8 秒之 `opt.timeout` 落在 `waitPageSettled` 而未進入 funPageWait。產品之 60 秒上限是設計(R18 第 3 點),測試卻以「必於上限內載入」「8 秒內必進入 funPageWait」之時長推論前提。改法:前提以 `onTrace` 事件判定(`page-settled` 皆非 `no-load`,即已 `load`——前提只取受測性質所需之最小保證,`busy`／`no-timer`／`error` 若也列入前提,頁內等待本身之缺陷會被當成環境而重做;`timeout` 前已有該次之 `step`=`funPageWait`),不成立才再做(逾時案改用較長時長),成立之那次才斷言;受測性質不重跑,全數不成立即失敗。不可只把時長加大(負載下載入時間無上限),也不可把受測性質之失敗拿去重試。
-- 上條之第 1 版於修後第 1 輪(模式 A)仍紅 4 案,皆非受測性質之反例,卻暴露兩處設計瑕疵:①前提不成立之那次若以拋錯結束(未 `load` 之頁面於負載下截圖亦逾產品之 60 秒上限),第 1 版照常向上拋而判紅——前提以事件判定之後,「前提不成立之那次」不論成敗皆不計;②逾時案之允許時長須落在(到達 funPageWait 之時刻 t,t＋60 秒)內,而 `waitPageSettled` 本身至多 60 秒,負載下 t 可逾 60 秒,只取小於 60 秒之時長就涵蓋不到;末項取 100 秒,超過 t＋60 秒時內部上限先到而無逾時,事件判定照樣判為前提不成立,不會誤判。另:暖機等前提呼叫亦會因截圖逾上限而失敗,也要以前提處理(有上限地再做)。教訓:前提之事件判定與「有上限之再做」要涵蓋呼叫之所有結束方式(成功、拒絕),時長之上下界要對照產品自身之各段上限推出,而非憑經驗挑數字。
-- 上條第 2 版經第二次外審再修(第 3 版):上條「超過 t＋60 秒時事件判定照樣判為前提不成立」不完全成立——內部上限先到後續往截圖,截圖於負載下逾時,舊前提(逾時前曾有 `step`=funPageWait)仍判成立而訊息斷言紅;retry 案若一次逾時、另一次內部上限先到而成功,舊前提(只看已發出之 `timeout`)亦判成立。改為「每次嘗試皆逾時,且逾時前同一嘗試之最後一個 `step` 為 funPageWait」;不取 `timeout` 事件自身之 `step` 欄(那是受測性質,取之則產品誤報步驟會被當成環境)。並發不牽連案原先先斷言 A 再驗 B 之前提,B 於瀏覽器層逾時(依 R17 關閉共用世代)時 A 失敗屬規格而被誤判紅;斷言另一呼叫「不被牽連」前,先確認本呼叫之失敗落在規格保證不牽連之那一層。教訓:以事件判前提時,要判的是「逾時當下」之狀態與「每一次嘗試」,不是「曾經到過」與「有一次」;以合成事件序列對照新舊判定數秒即得(本輪 8 例:新判定全符,舊判定於上述兩情境誤判成立)。
+分冊依主題:新增之節寫入所屬分冊,不屬任一分冊者寫入本檔.
 
 ## 2026-12-12 h2p1105(尺寸上限、全部步驟之固定訊息、no-load 與 rejectOnPageError、settledRun 逐次判定、R17⑥／R20④⑤收尾)
 
@@ -255,3 +109,12 @@
 - **檢測之值即使用之值**:檢測讀 `v.href` 而使用時以模板字串轉換,走的是 `toString`,兩者可不同;存取器前後兩次讀得之值也可不同。讀一次記下,檢測與使用都用它。
 - **以打包產物為入口之依賴,改其 `src/` 內之狀態沒有作用**:w-playwright 之 `main` 為 `dist/`,測試匯入其 `src/_pw.mjs` 改版本狀態時,被測物用的是另一份。改以子行程於載入前改寫其所讀之 `playwright-core/package.json`(CJS 快取為同一物件),即走到真正之版本檢查,不需替身。
 - **「沒有原錯誤可記」不等於「不必記」**:啟動前即被拒絕者(環境變數、版本不符、登入守門)w-playwright 不另交原錯誤,原因此沒有任何紀錄;該拒絕之錯誤本身即是細節。
+
+## 2026-12-31 hz2055(關頁與逾時同時完成、回呼內之 `close()`、函式庫讀不到、路徑定案)
+
+- **發通知就是把控制權交出去**:`g.pmClose = startClose(g, trace)` 看似先登記,實則 `startClose` 於第一個 `await` 之前即同步發出 `browser-close-start`,回呼內呼叫 `close()` 時登記尚未發生。凡「呼叫會同步發通知之函數,再把其回傳值存起來」者皆屬此形;先以 `genPm` 登記再開始即可。逐一列出全部通知與其後才寫入之狀態(R12 之表)比只看被指出之一處可靠。
+- **只取消快取還不夠**:讀取失敗不快取之後,下一次出圖仍自 CDN 載入,因常駐之 context 於建立時就決定攔截哪些網址而會重用。改「來源」時要一併查有哪些長壽物件已把當時之結果固定下來。
+- **比對錯誤訊息要用真的錯誤**:讀碼時以為改用 `rejectText` 只影響離線缺檔;以注入之 `fetch`、`fs` 使 wsemi 實際產生各類錯誤 20 例,新舊逐字比對,才看到下載失敗類之訊息由多行變為一行。
+- **`TimeoutNegativeWarning` 每個行程只印一次**:以有沒有警告為斷言者,同一行程內只有第一次有鑑別力;測試改為記錄交給 `setTimeout` 之時長。先跑現行版、再於同一行程跑改前版,可證明探測本身看得到該警告。
+- **把取值提前到入口,也把它的失敗提前了**:路徑於入口轉絕對後,取不到工作目錄時連用不到該路徑之出圖也失敗,且拋出原生錯誤。既有之「步驟自身拋錯」一案因此轉紅才發現;只跑新增與改動之測試檔看不到。凡把取值自使用處移到入口者,補一案「該值取不到而本次用不到」。
+- **假瀏覽器要造「逾時當下關頁完成」**:於 `timeout` 事件之回呼內放行關頁即可,其後之微任務先清空頁面參照,才輪到逾時處置之關頁動作,不需調整毫秒數。

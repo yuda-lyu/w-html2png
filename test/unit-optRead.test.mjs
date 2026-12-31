@@ -302,6 +302,56 @@ describe('unit-optRead', function() {
 
     })
 
+    describe('funPageWait: 產生器函數視為給了而無效(R24、R18第4點)', function() {
+
+        let waitArgs = () => env.launches[env.launches.length - 1].pages[0].waitArgs
+
+        //spec: 產生器函數呼叫後只回傳迭代器, 不能判定完成: 改用預設(不等待), debug為true時警告一次
+        let gens = [
+            ['function*', function* () {}],
+            ['async function*', async function* () {}],
+            ['方法形式', { * f() {} }.f],
+            ['產生器函數之Proxy', new Proxy(function* () {}, {})],
+        ]
+        for (let [name, f] of gens) {
+            it(`${name}: 不於頁面內執行, 照常出圖; debug為true時警告一次`, async function() {
+                let warns = []
+                let funLog = (msg) => {
+                    warns.push(msg)
+                }
+                let r = await draw(base({ funPageWait: f, funLog }))
+                assert.strict.equal(r.ok, true, r.e)
+                assert.strict.equal(waitArgs().length, 0)
+                assert.strict.deepStrictEqual(warns, [])
+                let r2 = await draw(base({ funPageWait: f, funLog, debug: true }))
+                assert.strict.equal(r2.ok, true, r2.e)
+                assert.strict.equal(waitArgs().length, 0)
+                assert.strict.deepStrictEqual(warns, ['[w-html2png] invalid opt.funPageWait: must be a function that is not a generator function, using default null'])
+            })
+        }
+
+        //spec: 其餘函數照舊於頁面內執行, 不警告
+        for (let [name, f] of [['一般函數', function() {}], ['箭頭函數', () => true], ['非同步函數', async () => true]]) {
+            it(`${name}: 於頁面內執行一次, 不警告`, async function() {
+                let warns = []
+                let r = await draw(base({ funPageWait: f, debug: true, funLog: (msg) => warns.push(msg) }))
+                assert.strict.equal(r.ok, true, r.e)
+                assert.strict.equal(waitArgs().length, 1)
+                assert.strict.equal(waitArgs()[0].fn === f, true)
+                assert.strict.deepStrictEqual(warns, [])
+            })
+        }
+
+        //spec: 無法讀取原型者(已撤銷之Proxy)不屬產生器函數, 照舊為該步驟失敗, 不靜默略過等待
+        it('已撤銷之函數Proxy: 該步驟失敗, 不改為不等待', async function() {
+            let { proxy, revoke } = Proxy.revocable(() => true, {})
+            revoke()
+            let r = await draw(base({ funPageWait: proxy, funLog: () => {} }))
+            assert.strict.deepStrictEqual(r, { ok: false, e: 'funPageWait failed (TypeError) in fun(page)\n' })
+        })
+
+    })
+
     describe('opt.funLog之兩種呼叫(R24、R23)', function() {
 
         //spec: JSDoc之opt.funLog: 無效值之警告為(msg, { fn, reason, key }), 步驟失敗之診斷為(label, safe, detail)

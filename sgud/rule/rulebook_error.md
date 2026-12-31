@@ -52,16 +52,16 @@
     | proc 之 `.catch`(exec 全攔截,防禦性) | 原錯誤 | `exec failed (<errType>[ <errCode>])`,diag `w-html2png: exec failed` | 不可達(讀碼) |
     | 常駐瀏覽器已關閉(`getContext` 兩處＋await 後＋建立因關閉而失敗) | 固定(await 後未查;建立因關閉而失敗者為 `browser.newContext()` 之原錯誤) | `resident browser has been closed`(以 `fixedErr` 登記;建立因關閉而失敗者不交診斷、不標世代,外審 h2p1105 F1) | `unit-ctxLimit`(R20⑤ 閘門放行、建立因關閉而失敗、啟動中與取 pid 中 `close()`) |
     | 啟動失敗 `[code] 說明`(w-playwright) | 固定 | 不變(以 `fixedErr` 登記) | `unit-wpwLaunch` |
-    | 取不到自帶 chrome `[code] 說明`(wsemi) | 固定詞彙 | 不變 | `api-ensureBins` |
+    | 取不到自帶 chrome `[code] 說明`(wsemi) | 固定詞彙 | wsemi 附於錯誤之 `rejectText`(2026-12-31 hz2055;本套件自拋之 `E_MANIFEST` 沒有該欄,以錯誤碼與訊息組成;錯誤碼亦無者以 `E_ENSURE_BINS` 代之) | `api-ensureBins`、`unit-bundledChrome` |
     | `opt.funGetUrl` 拋出 | 原錯誤 | 原訊息(使用端內容,D2),經 `diag.err` 遮罩憑證 | 帳密遮罩案 |
     | 頁面錯誤(R7) | 原訊息 | 原訊息(使用端內容),經 `diag.err` 遮罩憑證 | 帳密遮罩案 |
     | 輸入檢查(R21、R22、`html`) | 固定 | 固定 | `unit-sizeLimit`、`unit-inputCheck` |
     | `waitPageSettled`、alive 之 `release()`(`use--`) | 不拋 | 不拋 | — |
 
   - 寫檔二站之細節取自 wsemi 結果物件之 `cause`,類型與代碼取自其 `error`(R5;`failed` 之第 4 參數即細節,未給者同第 3 參數);`EEXIST` 者無 `cause`,`funLog` 之細節為 wsemi 之固定訊息(帶 `code`)。
-  - 盤點:Grep `diag\(` 於 `src/` 4 筆(`failed`、`writeErrFile`、`removeHtml`、proc 之 `.catch`);Grep `failed\(c|toFixed\(c` 於 `src/` 為上表各站點;Grep `errToMsg\(err\)|\$\{err\}` 於 `exec` 之 `earrs.push` 須 0 筆。
+  - 盤點:Grep `diag\(` 於 `src/` 5 筆(`failed`、`writeErrFile`、`removeHtml`、頁面函式庫讀不到〔`onLibFail`,R11;不是失敗,不 reject〕、proc 之 `.catch`);Grep `failed\(c|toFixed\(c` 於 `src/` 為上表各站點;Grep `errToMsg\(err\)|\$\{err\}` 於 `exec` 之 `earrs.push` 須 0 筆。
   - 預設(未給 `opt.funLog`)時每個失敗之步驟皆 `console.warn(label, safe)`(h2p1079 只截圖一處);重試時每次嘗試各一次;已被逾時放棄之嘗試不輸出。
-  - 測試:`test/unit-diagSteps.test.mjs`(57 案,2026-12-30 fb1927;hp1762 時 43 案、h2p1105 時 29 案;假瀏覽器 `cfg.fail` 依步驟注入含假憑證、假路徑、協定字樣之錯誤〔`FAKE_STEP_ERROR`〕:reject 全等固定訊息且不含任一字樣、`funLog` 恰一次且 safe 全等 `{ step, attempt: 1, errType }`、detail 含原錯誤而網址帳密已遮、console 無輸出);修前以 HEAD 之 src 跑:27 紅 2 綠(綠者為 h2p1079 已改之截圖兩案)。
+  - 測試:`test/unit-diagSteps.test.mjs`(60 案,2026-12-31 hz2055;fb1927 時 57 案、hp1762 時 43 案、h2p1105 時 29 案;假瀏覽器 `cfg.fail` 依步驟注入含假憑證、假路徑、協定字樣之錯誤〔`FAKE_STEP_ERROR`〕:reject 全等固定訊息且不含任一字樣、`funLog` 恰一次且 safe 全等 `{ step, attempt: 1, errType }`、detail 含原錯誤而網址帳密已遮、console 無輸出);修前以 HEAD 之 src 跑:27 紅 2 綠(綠者為 h2p1079 已改之截圖兩案)。
 - 規則 5(2026-12-30 hp1975,主控定案):**啟動失敗之原錯誤**亦經同一診斷出口交出。
   - 機制:`launchBrowser` 傳給 w-playwright 之 `funLog` 只收 `launch-error`、`hook-error` 之細節,登記於模組層 `launchCauses`(WeakMap:固定詞彙錯誤 → 原錯誤);沒有交出細節者(環境變數、版本不符、登入守門等啟動前即拒者)登記 w-playwright 之錯誤本身(2026-12-30 fb1927),故凡啟動失敗皆恰有一則;`toFixed` 遇已登記者以 `failed(c, 'launch browser', 原錯誤)` 輸出(label `w-html2png: launch browser failed`),reject 仍為 `[code] 說明`。
   - alive 之並發呼叫共用一次啟動者,各呼叫各交自己之 `opt.funLog` 一次。未給 `opt.funLog` 者 `console.warn` 只印標籤與安全摘要。逾時後才失敗之啟動不輸出(`c.cancelled`)。
@@ -74,9 +74,9 @@
 - 規則(單一擁有者 `src/WHtml2png.mjs` 之 `isGiveUp`,於 `proc` 判定是否為最後一次處呼叫):
   1. **形式**:`opt.funRetry(err, { attempt, retry })`,同步呼叫;`err` 為該次若即刻結束時之 reject 字串(對外之訊息,不含 Playwright 或檔案系統之原錯誤與路徑),`attempt` 為剛失敗者之次序(自 1 起),`retry` 為總次數。
   2. **恰回傳 `false`** 才停止:立即以該次之失敗 reject,不等 5 秒。其他值(含 Promise、`0`、`undefined`)與拋錯皆視為繼續重試;回傳之 Promise 被拒絕者忽略。
-  3. **不詢問**:沒有剩餘次數、已被 `WHtml2png.close()` 中止、出圖成功。
-  4. **不影響收尾**:逾時之處置(R17)與瀏覽器層錯誤之作廢(R12)皆於詢問之前執行,不論回傳為何;回呼內隨即再出圖者因此不取用故障之瀏覽器。回傳之 Promise 只掛模組層之 `ignoreErr`,永不完成者亦不保留該次呼叫之內容(R17 第 7 點)。
+  3. **不詢問**:沒有剩餘次數、已被 `WHtml2png.close()` 中止、出圖成功。是否已中止於詢問當下重判(作廢之 `browser-close-start` 回呼內可能呼叫 `close()`;2026-12-31 hz2055)。
+  4. **不影響收尾**:逾時之處置(R17)與瀏覽器層錯誤之作廢(R12)皆於詢問之前執行,不論回傳為何;回呼內隨即再出圖者因此不取用故障之瀏覽器。回傳之 Promise 只經模組層之 `dropPm`(wsemi `pm2resolve`),永不完成者亦不保留該次呼叫之內容(R17 第 7 點)。
   5. 未給或非函數者與原行為相同(次數與間隔)。
 - 名稱:自有套件之既有寫法不一(wsemi `pmRetry` 之 `shouldRetry(r, n)`、w-conver-hapi 之 `canRetry`),無共同慣例,依本套件回調皆以 `fun` 起首之寫法命名。
 - 盤點:Grep `isGiveUp\(` 於 `src/` 1 筆(`proc`);Grep `funRetry\(` 於 `src/` 之呼叫 1 筆(`isGiveUp`)。
-- 測試:`test/unit-funRetry.test.mjs`(假瀏覽器＋假時鐘);R24 之無效值與快照見 `unit-optRead`、`unit-optSnapshot`。
+- 測試:`test/unit-funRetry.test.mjs`(假瀏覽器＋假時鐘);R24 之無效值與快照見 `unit-optRead`、`unit-optSnapshot`;已中止者不詢問見 `unit-closeReentry`。

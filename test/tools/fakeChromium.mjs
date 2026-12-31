@@ -286,6 +286,7 @@ class FakeContext {
         this.closed = false
         this.onClose = makeGate() //供測試以事件等待「已被關閉」
         this.pgs = [] //曾開之全部頁面(含已關閉者)
+        this.routes = [] //已攔截之網址
     }
 
     //pages, 同playwright: 尚開著之頁面
@@ -293,11 +294,12 @@ class FakeContext {
         return this.pgs.filter((pg) => !pg.closed)
     }
 
-    async route() {
+    async route(url) {
         let ef = this.b.failOf('route')
         if (ef !== null) {
             throw ef
         }
+        this.routes.push(url)
     }
 
     browser() {

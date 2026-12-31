@@ -11,8 +11,11 @@
 - 解壓依賴 Windows 內建 `%SystemRoot%\System32\tar.exe`(bsdtar)。
 - alive 之「瀏覽器層錯誤→作廢本世代→重試或下一次呼叫成功」路徑以假瀏覽器測試(`test/unit-aliveFake.test.mjs`),未以殺 chrome 行程之方式實測(會干擾平行之其他測試)。
 
+- `opt.funPageWait` 為他領域(如 `node:vm`)所建之產生器函數者不認得(R18 第 4 點以本領域之函數原型判定),照舊交頁面執行。
+
 ## 破壞性/行為變更紀錄
 
+- (hz2055,2026-12-31,晚於 1.0.139)①`html` 無效之訊息改為 `invalid html: must be a non-empty string`(R21);②取不到自帶 Chrome 之字串改取 wsemi 之 `rejectText`:離線缺檔者之說明文字不同,下載失敗者由多行改為一行,其餘逐字相同(R23;以各類錯誤 20 例新舊逐字比對);③`funPageWait` 為產生器函數者視同給了非函數(R18);④`executablePath`、`fdHtml`、`fdErr` 之相對路徑於呼叫當時定案(R24);⑤頁面函式庫讀不到者不快取,通知改經診斷出口且每次嘗試皆通知,有缺之 context 不重用(R11);⑥讀取選項期間與 `browser-close-start` 回呼內之 `WHtml2png.close()`(R12 第 5、6 點、R26);⑦關頁與逾時同時完成者不關閉常駐瀏覽器(R17 第 4 點)。有效輸入之輸出圖不變。
 - (fb1927,2026-12-30,晚於 1.0.138)①`opt.fdHtml`、`opt.fdErr` 指向既有之檔案時,對外之代碼為 `ENOTDIR`(原為 `EEXIST`;R5);②`stylesHead`、`scriptsHead` 之 `URL` 物件以檢測時讀得之 `href` 插入(原再字串化;R24);③`opt.debug` 為 `true` 時,`onTrace`、`logDetail`、`funLog` 型別不對者各警告一次(原不警告;R24);④啟動前即被拒絕之啟動失敗亦記錄一則(原不記錄;R23 規則 5);⑤`fdHtml`、`fdErr` 之上層資料夾名稱含無效字元者於入口即拒(隨 wsemi 1.9.132;R24).
 - (hp1975,2026-12-30,晚於 1.0.137)①alive 同時進行之呼叫各用各的 context,其間不再共用 cookie 與快取;同時出圖偶爾得到重複拼貼之圖已修正(R25);②`opt.funPageWait` 給非同步函數者以解析後之值判定完成,沒有回傳真值者 60 秒後失敗(原為 Promise 落定即視為完成;R18 第 4 點);③啟動失敗之原錯誤交 `opt.funLog`,未給者多一則 `console.warn`(只含標籤與安全摘要),reject 不變(R23 規則 5);④新增 `opt.funRetry`(R26),未給者不變。
 - (hp1762,2026-12-29,晚於 1.0.135)①四個陣列鍵含任一無效元素時整個鍵改用 `[]`,空白元素略過(原字串化後插入,或以 `TypeError` 之原訊息 reject;R24);②`opt.funGetUrl` 回傳非空字串與 `null` 以外之值時以固定訊息歸因於 `funGetUrl` 且不啟動瀏覽器(R23);③`opt.fdHtml`、`opt.fdErr` 於 Windows 上含保留名或以點、空白結尾之路徑段時 reject(R24);④alive 之瀏覽器層錯誤不論是否還有重試次數皆作廢該瀏覽器,且不再中斷使用中之其他呼叫(R12);⑤`WHtml2png.close()` 使等待重試者立即結束而保留原錯誤,於 `onTrace` 回呼內呼叫者亦不再啟動瀏覽器或開頁(R12);⑥`opt` 於呼叫當下一次讀完(R24);⑦html 暫存檔寫到一半失敗者亦刪除(R5);⑧頁面已關閉後才逾時者不重複關閉、不發 `page-close` 事件(R17);⑨常駐瀏覽器斷線時清除閒置計時器(R12);⑩html 暫存檔遇 `EEXIST` 時 `opt.funLog` 之細節改為 wsemi 之固定訊息,代碼與對外訊息不變。有效輸入之輸出圖不變;公開簽章不變。README〈Notes〉〈Breaking changes〉。

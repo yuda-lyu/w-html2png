@@ -16,18 +16,19 @@
 - 測試:`test/unit-pageError.test.mjs`、`test/unit-pageSettle.test.mjs`、`test/unit-pageSettleFake.test.mjs`。
 
 ### R11 頁面注入之函式庫以本機供應(D-3:C3)
-- 模板網址:lodash 為 `https://cdn.jsdelivr.net/npm/lodash/lodash.min.js`;自有套件 wsemi 為 `https://yuda-lyu.github.io/wsemi/dist/wsemi.umd.js`(2026-11-02 依 dspec〈自有套件之瀏覽器端取用與gh-pages〉規則 2 自 jsDelivr `/npm/` 改指 gh-pages),以 `context.route` 由本機 `lodash/lodash.min.js`(相依 `lodash`)與 `wsemi/dist/wsemi.umd.js` 供應;每行程讀檔一次快取。
-- 本機檔案先自本套件根解析(`src/pkgRoot.mjs`,被打包進他套件時仍可得),再自模組位置解析;皆不可得時不攔截該網址(維持自 CDN 載入之舊行為)並於 stderr 提示一次,不得使出圖失敗。
-- 測試:`test/unit-cdnLibs.test.mjs`(頁內 `_.VERSION` 等於已安裝之 lodash 版本、`w` 可用)。
+- 模板網址:lodash 為 `https://cdn.jsdelivr.net/npm/lodash/lodash.min.js`;自有套件 wsemi 為 `https://yuda-lyu.github.io/wsemi/dist/wsemi.umd.js`(2026-11-02 依 dspec〈自有套件之瀏覽器端取用與gh-pages〉規則 2 自 jsDelivr `/npm/` 改指 gh-pages),以 `context.route` 由本機 `lodash/lodash.min.js`(相依 `lodash`)與 `wsemi/dist/wsemi.umd.js` 供應;各檔讀成一次即快取,讀取失敗者不快取,下一次出圖再讀(2026-12-31 hz2055)。
+- 本機檔案先自本套件根解析(`src/pkgRoot.mjs`,被打包進他套件時仍可得),再自模組位置解析;解析不到或讀取失敗時不攔截該網址(該頁自 CDN 載入),不得使出圖失敗;經診斷出口(R23)通知該次呼叫,標籤 `w-html2png: read local <檔名> failed, the page loads it from CDN`、步驟 `read local library`,原錯誤只在細節。alive 之 context 有缺者用畢即關閉、不再重用(`ctxsPartial`),否則該 context 其後之出圖一直自 CDN 載入。
+- 盤點:Grep `routeLibs\(` 於 `src/` 之呼叫 1 筆(`newContext`);Grep `console\.` 於 `src/libRoutes.mjs` 須 0 筆。
+- 測試:`test/unit-cdnLibs.test.mjs`(頁內 `_.VERSION` 等於已安裝之 lodash 版本、`w` 可用)、`test/unit-libRoutes.test.mjs`(假瀏覽器,9 案:第一次讀不到而下一次再讀、持續讀不到、供應之內容與已安裝之檔案相同、有缺之 context 不重用、未給 `funLog`、解析不到、已逾時被放棄者不通知)。
 
 ### R18 頁面完成之判定:載入返回不代表頁面完成,檢查頁面錯誤與截圖前須等 `load` 與靜止窗(2026-11-03 h2p236)
 - 根因:playwright 之 `networkidle` 是 Node 端 500ms 計時器(`node_modules/playwright-core/lib/coreBundle.js` `_startNetworkIdleTimer`:無進行中請求即起算),與 `load` 及頁面執行進度無關;模板之 `wsemi.umd.js`(1.37MB)下載完成後,解析與執行期間沒有網路活動,此後才輪到 body 與頁尾腳本,耗時超過 500ms(負載高、腳本大、同步運算)時 `goto`/`setContent` 早於頁尾腳本返回。
 - 規則(單一擁有者 `src/WHtml2png.mjs` 之 `waitPageSettled`、`trackPage`;於 `exec` 之載入步驟與 `funPageWait` 之間呼叫):
   1. **load**:`page.waitForLoadState('load')`。解析完成,同步腳本與 `load` 事件處理已執行。順序保證:`Runtime.exceptionThrown` 與 `Page.lifecycleEvent` 同屬主框架之 CDP session,依序送達;playwright 依序轉發(server `addPageError` → 同一 dispatcher 連線之 `pageError`、`loadstate`),故 `load` 送達用戶端時,其前之頁面錯誤必已收到。
   2. **靜止窗**:進行中之請求清空後,以 `page.evaluate` 內 `setTimeout` 等到「自 `load` 與最後一次網路活動起 `timeSettle`(500ms)」;窗內有新活動則再開一窗。保證:頁面計時器依到期時間排序,本計時器到期時刻 ≥ `tActive` + 500ms,故 `load` 前所設、延遲 ≤ 500ms 之計時器必先執行,不受主執行緒壅塞影響;已過窗長亦往返頁面一次(1ms),使已排入之回報(未處理之 rejection 於下一個工作才回報)先處理;`evaluate` 之回應與頁面錯誤同 session 依序送達。追蹤以公開事件 `request`、`requestfinished`、`requestfailed`。
-  3. **不因等待本身失敗**:上限 `timeSettleMax`(60 秒);限時內未 load、持續有請求、頁內計時器不回應、頁內等待反覆失敗(5 次,涵蓋頁面持續導覽)皆續往下,結果經 `onTrace` 之 `page-settled` 事件可見(`settled`、`no-load`、`busy`、`no-timer`、`error`)。保留 `waitUntil: 'networkidle'`(既有之「持續有請求」於 60 秒失敗之行為不變)。**例外(2026-12-12 h2p1105,裁示 6b)**:給了 `opt.rejectOnPageError: true` 而結果為 `no-load` 者,無從確認頁面錯誤皆已收到(依第 1 點,錯誤之順序保證以 `load` 為錨),該次嘗試以固定訊息 `waitPageSettled failed (no-load)`(anchor `fun(page)`;於 `page-settled` 事件與 `checkCancelled` 之後、`funPageWait` 之前拋出,`fixedErr` 登記,不經 `funLog`)失敗,依 `retry` 重試,全數失敗即 reject;同一嘗試已收到之頁面錯誤附於其後一行(`page error: … in pageerror`)。`busy`／`no-timer`／`error` 不在此例(`load` 已到,錯誤已收到)。選項未給或為 `false` 時本點前段不變。測試:`test/unit-pageNoLoad.test.mjs`(12 案:假瀏覽器 `cfg.load: 'reject'` 使結果為 `no-load`;兩模式 × 〔`true` → 固定訊息且截圖 0 次;`retry: 2` → 2 次嘗試、1 次 `retry` 事件;未給／`false` → 照常出圖;`true` 而 `settle: 'reject'`(`error`)→ 照常出圖;`true` 且有頁面錯誤 → 兩行〕;修前 6 紅 6 綠,綠者皆為行為不變之案)。
+  3. **不因等待本身失敗**:上限 `timeSettleMax`(60 秒);限時內未 load、持續有請求、頁內計時器不回應、頁內等待反覆失敗(5 次,涵蓋頁面持續導覽)皆續往下,結果經 `onTrace` 之 `page-settled` 事件可見(`settled`、`no-load`、`busy`、`no-timer`、`error`)。各等待之時長至少 1 毫秒(`Math.max(left(), 1)`;Grep `left\(\)` 於 `src/` 4 筆,3 處等待皆已套,餘 1 筆為是否已過上限之判斷):剩餘時間可為負,直接交給計時器會使 Node 印出 `TimeoutNegativeWarning`(2026-12-31 hz2055)。保留 `waitUntil: 'networkidle'`(既有之「持續有請求」於 60 秒失敗之行為不變)。**例外(2026-12-12 h2p1105,裁示 6b)**:給了 `opt.rejectOnPageError: true` 而結果為 `no-load` 者,無從確認頁面錯誤皆已收到(依第 1 點,錯誤之順序保證以 `load` 為錨),該次嘗試以固定訊息 `waitPageSettled failed (no-load)`(anchor `fun(page)`;於 `page-settled` 事件與 `checkCancelled` 之後、`funPageWait` 之前拋出,`fixedErr` 登記,不經 `funLog`)失敗,依 `retry` 重試,全數失敗即 reject;同一嘗試已收到之頁面錯誤附於其後一行(`page error: … in pageerror`)。`busy`／`no-timer`／`error` 不在此例(`load` 已到,錯誤已收到)。選項未給或為 `false` 時本點前段不變。測試:`test/unit-pageNoLoad.test.mjs`(12 案:假瀏覽器 `cfg.load: 'reject'` 使結果為 `no-load`;兩模式 × 〔`true` → 固定訊息且截圖 0 次;`retry: 2` → 2 次嘗試、1 次 `retry` 事件;未給／`false` → 照常出圖;`true` 而 `settle: 'reject'`(`error`)→ 照常出圖;`true` 且有頁面錯誤 → 兩行〕;修前 6 紅 6 綠,綠者皆為行為不變之案)。
   4. **導覽**:`evaluate` 因執行環境銷毀而失敗時重新等待新文件之 `load` 與窗。
-     **`funPageWait` 之等候**(2026-12-30 hp1975;單一擁有者 `waitPageFun`):每 `timePoll`(200ms)於頁面內執行一次,以其值為真為完成;回傳 Promise 者(非同步函數)以**解析後之值**判定——Playwright 之 `waitForFunction` 只看回傳值是否為真,Promise 恆為真,故另以所得 handle 之值再判,為假則 200ms 後再執行。拋錯或 Promise 被拒絕為該次失敗;合計逾 `timePageWait`(60 秒)為該次失敗(`funPageWait failed (Error)`);判定時頁面已導覽者於新文件重新等待(同步函數回傳真值後頁面隨即導覽者亦同;原為直接截圖,可能截到載入中之新文件);判定本身限時(至少 `timeProbe`),主執行緒卡住時不懸置。同步函數之行為與輪詢間隔不變。
+     **`funPageWait` 之等候**(2026-12-30 hp1975;單一擁有者 `waitPageFun`):每 `timePoll`(200ms)於頁面內執行一次,以其值為真為完成;回傳 Promise 者(非同步函數)以**解析後之值**判定——Playwright 之 `waitForFunction` 只看回傳值是否為真,Promise 恆為真,故另以所得 handle 之值再判,為假則 200ms 後再執行。拋錯或 Promise 被拒絕為該次失敗;合計逾 `timePageWait`(60 秒)為該次失敗(`funPageWait failed (Error)`);判定時頁面已導覽者於新文件重新等待(同步函數回傳真值後頁面隨即導覽者亦同;原為直接截圖,可能截到載入中之新文件);判定本身限時(至少 `timeProbe`),主執行緒卡住時不懸置。同步函數之行為與輪詢間隔不變。產生器函數(含非同步者)呼叫後只回傳迭代器而不執行其內容,恆為真:視同給了非函數,改用預設並於 `opt.debug` 時警告(`isGenFun`,以函數之原型判定,不比對文字;2026-12-31 hz2055)。
   5. **與 R17**:新步驟名 `waitPageSettled`;等待期間逾時之處置同其他頁面步驟;頁面關閉即結束等待(`page.on('close')`),不留 60 秒計時器。
 - 盤點:Grep `waitUntil` 於 `src/`:只在 `exec` 之 `goto`、`setContent`,其後必經 `waitPageSettled`(站點全集 2 處,皆已套);Grep `page\.screenshot|waitPageFun\(` 於 `src/`:只在 `exec` 且在 `waitPageSettled` 之後;Grep `page\.waitForFunction` 於 `src/`:只在 `waitPageFun`;Grep `page\.on\(` 於 `src/`:`pageerror`(`rejectOnPageError` 才掛)與 `trackPage` 五個事件。
 - 已知限制:①窗外之非同步(延遲超過 500ms 之計時器、巢狀計時器、窗後才發之請求)不在保證內,由 `opt.funPageWait` 表達;②請求結束與其回呼(`fetch().then`)之先後由瀏覽器排程,回呼於窗內執行屬實務保證(同為就緒工作,窗計時器至少晚 500ms 到期),非規範保證;③頁面把 `setTimeout` 換成不呼叫回呼者,等滿 60 秒才續往下;④worker、跨行程 iframe 之頁面錯誤走其他 CDP session,與主框架 `load` 無順序保證;⑤每次出圖約多 `load` 與最後一次請求結束之間的時間;⑥`funPageWait` 之值為非零 BigInt 者視為未完成(Playwright 之 handle 不帶 BigInt 之值,頁外無從與「解析為 `undefined`」分辨;2026-12-30 hp1975 之前之同步函數可完成),改回傳布林即可。
@@ -41,7 +42,7 @@
 
 ### R21 尺寸與倍率參數:非預期之輸入取預設,先以有效數字判定再取整(2026-12-12 h2p1079)
 - 依據:dspec〈輸入參數之檢測機制〉K2(帶預設值之位置參數視同 opt 鍵)、K3(非預期之輸入 → 預設,不拋錯)。
-- 規則 1(`core` 開頭):`width`、`height` 以 wsemi `isenum(v, { min: 0.5 })` 判定(有限數字或十進位數字字串,含前後空白之字串),不合即取預設(700、400),合者才 `cint`(四捨五入)——取整後恆 ≥ 1;`scale` 以 `isenum(v, { gt: 0 })` 判定,不合取 3,合者 `cdbl`。原「`width is not a number`」「`width <= 0`」等 6 個 reject 移除。`html` 仍須為有效字串(必填,維持 reject)。
+- 規則 1(`core` 開頭):`width`、`height` 以 wsemi `isenum(v, { min: 0.5 })` 判定(有限數字或十進位數字字串,含前後空白之字串),不合即取預設(700、400),合者才 `cint`(四捨五入)——取整後恆 ≥ 1;`scale` 以 `isenum(v, { gt: 0 })` 判定,不合取 3,合者 `cdbl`。原「`width is not a number`」「`width <= 0`」等 6 個 reject 移除。`html` 須為非空字串(必填),否則 reject `invalid html: must be a non-empty string`(V19 格式;2026-12-31 hz2055)。
 - 有效輸入之輸出不變:原本有效之輸入(正數、數字字串、≥ 0.5 之小數)取整結果與修前相同。
 - 盤點:Grep `isenum\(|cint\(|cdbl\(` 於 `src/WHtml2png.mjs`:只有 `width`、`height`、`scale`(`retry`、`opt.timeout` 自 2026-12-19 起經 R24 之讀取器)。
 - 已知限制(修前即有,本輪不改;外審 F4):三者皆無上限。極大之有限值(如 `1e21`、`'1e300'`)通過判定,於 `setViewportSize`／`newContext` 由 Playwright 拒絕,reject 字串為其原錯誤經 `errToMsg`(不經 R23 之固定訊息);是否設上限與上限值待裁示(K3 之「非預期之輸入」是否含過大值)。——h2p1105 已依裁示 3c 收尾,見規則 2。
@@ -87,6 +88,7 @@
   - `opt` 之各鍵一律經 wsemi `getOptReader` 讀取(只讀一般物件之自有屬性、每鍵只取一次);讀取器只在進入點 `WHtml2png` 建立一個,進入點以之讀 `mode`,再整份交給 `core`。不以 `get(opt, …)` 或 `opt.x` 直接讀選項。
   - 交給 wsemi 共用函數之設定(`getTrace`、`getDiag`)以 `rd` 檢測所得之值組新物件交之,不讓其讀呼叫端之 `opt`(dspec〈輸入參數之檢測機制〉§4)。
   - 安全相關之鍵(`executablePath`、`fdHtml`、`fdErr`)用 `rd.strict`／`rd.strictPath`:給了而無效即 reject,不改用其他值。`undefined`、`null` 視為未給(`executablePath` 之空字串亦同)。
+  - **路徑於呼叫當時定案**(dspec〈輸入參數之檢測機制〉V25;2026-12-31 hz2055):收路徑之鍵先檢測,隨即於任何等待之前以 `toAbs`(`path.resolve`)轉為絕對路徑,其後(暫存檔、錯誤檔、重試時之啟動)只用該值;呼叫端其後切換工作目錄不影響本次呼叫。先檢測再轉:`path.resolve('')` 為目前工作目錄。取不到工作目錄(如該資料夾已被刪除)者維持原字串而不於此時失敗:三鍵皆有預設或未必用到,用到之步驟才以固定訊息失敗(R22、R23);不得直接呼叫 `path.resolve`,否則用不到該路徑之出圖亦失敗,且原生錯誤成為對外之訊息。
   - 其餘鍵給了而無效改用預設,`opt.debug === true` 時經 `opt.funLog` 或 `console.warn` 警告一次(同一行程同鍵一次)。
 - 站點全集(給了而無效之處置;「非一般物件」指原型非 `Object.prototype` 亦非 `null` 者):
 
@@ -98,7 +100,8 @@
   | `modeHeadless` | `rd.enum` `[true,false,'new','shell']` | `'new'` |
   | `stylesHead`、`scriptsHead` | `readList`(`rd.arr`;元素須為字串、有限數字或 `URL` 物件〔取檢測時讀得之 `href`,只讀一次,不經 `toString`〕;只有一個元素而為空字串者即 `['']` 亦屬無效) | 任一元素無效即整個鍵改用 `[]`;其餘空字串與只有空白之元素略過 |
   | `execJsHead`、`execJsPost` | `readJs`(字串視為一個元素,空白者視為沒有程式;陣列同上,元素須為字串或有限數字,`['']` 亦屬無效) | 同上 |
-  | `funGetUrl`、`funPageWait` | `rd`(函數) | `null`(不用) |
+  | `funGetUrl` | `rd`(函數) | `null`(不用) |
+  | `funPageWait` | `rd`(函數)後再以 `isGenFun` 排除產生器函數 | `null`(不用;產生器函數之警告為 `must be a function that is not a generator function`) |
   | `rejectOnPageError`、`writeError` | `rd`(布林) | `false` |
   | `retry` | `rd.int` `{ use: 'count', min: 1 }`(1~4294967295) | `3` |
   | `funRetry` | `rd`(函數) | `null`(不詢問,用完 `retry` 之次數;R26) |
@@ -108,6 +111,16 @@
   | `debug` | `getOptReader` 自讀 | 須為 `true` 才生效 |
 
   `width`、`height`、`scale`、`html` 為位置參數,依 R21。非一般物件之 `opt`:寬鬆之鍵視為未給,讀安全相關之鍵時 reject `invalid opt: must be a readable object`。
+- 收路徑之站點全集(V25):
+
+  | 站點 | 轉絕對之處 | 判定 |
+  |---|---|---|
+  | `opt.fdHtml`、`opt.fdErr`(含預設 `./_convertTemp`) | `core` 之 `rd.strictPath` 當列 | 已套 |
+  | `opt.executablePath` | `core` 之 `fsIsFile` 檢測之後 | 已套 |
+  | `WHtml2png.ensureBins`、`src/ensureBins.mjs` 之 `opt.cacheDir`、`opt.mirror`,環境變數 `W_BIN_CACHE`、`W_BIN_MIRROR` | wsemi `fsEnsureBins` 於呼叫當下 | 由下層處理(本套件原樣轉交) |
+  | 清單 `bin/manifest.json`、頁面函式庫 | 由模組位置推得(`src/pkgRoot.mjs`) | 不成立:與工作目錄無關 |
+
+  盤點:Grep `strictPath\(` 於 `src/` 2 筆,皆於當列以 `toAbs` 包住;Grep `toAbs\(` 3 筆(上列三鍵);新增收路徑之鍵者須同樣處理。測試:`unit-cwdSwitch`(切換工作目錄)、`unit-diagSteps`〈取不到工作目錄…〉3 案與〈寫html暫存檔之步驟自身拋錯(取工作目錄失敗)…〉。
 - `retry` 不另設較低之上限:只由使用端程式給定(伺服端之請求不得帶 `retry`)、長重試為合法用法、單次時長以 `opt.timeout` 限制;加上限會把合法整數靜默換成 3。
-- 盤點(於 `src/WHtml2png.mjs`):Grep `get\(opt` 須 0 筆;Grep `rd(\.\w+)?\('` 15 列(含進入點之 `mode` 1 列);Grep `rd\.read\(` 1 筆(`readJs`,用以分辨字串與陣列);Grep `getOptReader\(` 1 筆(進入點);Grep `readJs\('` 2 筆(`execJsHead`、`execJsPost`);Grep `readList\('` 2 筆(`stylesHead`、`scriptsHead`);Grep `optKeys` 3 筆(註解、定義、進入點);Grep `\.enum\('mode'` 1 筆(進入點之 `mode`);Grep `rd\.strict(Path)?\('` 3 筆(`executablePath`、`fdHtml`、`fdErr`),新增寫入目標或執行檔路徑之鍵須用此系。
-- 測試:`test/unit-optRead.test.mjs`(`retry` 以嘗試次數斷言、假時鐘;三個安全鍵之無效值 reject 且未啟動;各一般鍵之警告;單一無效元素之陣列;原型上之鍵不採用;`mode`、`debug` 各讀一次;預設資料夾;字串型 `execJs*`;常駐模式之寬高與閒置關閉;連結形式之 `executablePath` 與 html 暫存檔;陣列元素之規則、路徑段之無效值、`funLog` 收到之兩種形狀)。`test/unit-optSnapshot.test.mjs`(呼叫後改值、刪鍵、加鍵、改寫陣列與 `URL` 物件,各鍵於呼叫返回前各讀一次;假套件根)。`test/unit-timeoutFake.test.mjs`(pid 範圍、結束指令限時)。`test/unit-bundledChrome.test.mjs`(組內 `chrome.exe` 非恰一個之訊息、缺檔訊息列各組名;假套件根)。
+- 盤點(於 `src/WHtml2png.mjs`):Grep `get\(opt` 須 0 筆;Grep `rd(\.\w+)?\('` 16 列(含進入點之 `mode` 1 列、`funPageWait` 之 `rd.warn` 1 列);Grep `rd\.read\(` 1 筆(`readJs`,用以分辨字串與陣列);Grep `getOptReader\(` 1 筆(進入點);Grep `readJs\('` 2 筆(`execJsHead`、`execJsPost`);Grep `readList\('` 2 筆(`stylesHead`、`scriptsHead`);Grep `optKeys` 3 筆(註解、定義、進入點);Grep `\.enum\('mode'` 1 筆(進入點之 `mode`);Grep `rd\.strict(Path)?\('` 3 筆(`executablePath`、`fdHtml`、`fdErr`),新增寫入目標或執行檔路徑之鍵須用此系。
+- 測試:`test/unit-optRead.test.mjs`(`retry` 以嘗試次數斷言、假時鐘;三個安全鍵之無效值 reject 且未啟動;各一般鍵之警告;單一無效元素之陣列;原型上之鍵不採用;`mode`、`debug` 各讀一次;預設資料夾;字串型 `execJs*`;常駐模式之寬高與閒置關閉;連結形式之 `executablePath` 與 html 暫存檔;陣列元素之規則、路徑段之無效值、`funLog` 收到之兩種形狀)。`test/unit-optSnapshot.test.mjs`(呼叫後改值、刪鍵、加鍵、改寫陣列與 `URL` 物件,各鍵於呼叫返回前各讀一次;假套件根)。`test/unit-timeoutFake.test.mjs`(pid 範圍、結束指令限時)。`test/unit-bundledChrome.test.mjs`(組內 `chrome.exe` 非恰一個之訊息、缺檔訊息列各組名、下載失敗之訊息為一行;假套件根)。`test/unit-cwdSwitch.test.mjs`(子行程於甲夾呼叫後立即切換至有同名項目之乙夾:兩模式 × 相對路徑、預設資料夾,絕對路徑,`ensureBins` 之 `cacheDir`、`mirror`)。

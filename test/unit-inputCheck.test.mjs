@@ -110,7 +110,7 @@ describe('unit-inputCheck', function() {
     it('html非有效字串仍reject(必要參數, 無預設), 不啟動瀏覽器', async function() {
         for (let v of ['', null, 5]) {
             let r = await settle(WHtml2png(100, 50, 1, v, { mode: 'single', executablePath: exe, retry: 1 }))
-            assert.strict.deepStrictEqual(r, { ok: false, e: 'html is not an effective string' })
+            assert.strict.deepStrictEqual(r, { ok: false, e: 'invalid html: must be a non-empty string' })
         }
         assert.strict.equal(env.launches.length, 0)
     })

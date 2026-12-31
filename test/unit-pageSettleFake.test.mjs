@@ -389,6 +389,63 @@ describe('unit-pageSettleFake', function() {
     })
 
 
+    describe('剩餘時間已用盡: 計時器之時長仍至少1毫秒(負值會使Node印出TimeoutNegativeWarning)', function() {
+
+        //watchMs, 記錄其後所設計時器之時長
+        let watchMs = () => {
+            let set0 = globalThis.setTimeout
+            let ms = []
+            globalThis.setTimeout = (fn, v, ...args) => {
+                ms.push(v)
+                return set0(fn, v, ...args)
+            }
+            return {
+                ms,
+                restore: () => {
+                    globalThis.setTimeout = set0
+                },
+            }
+        }
+
+        //spec: R18: 上限已過才load者, 等待進行中請求與靜止窗之計時器皆為1毫秒, 結果不變
+        it('load返回時已過上限: 兩處皆為1毫秒, 結果settled, 照常出圖', async function() {
+            let { tr, pm, page } = await start({ load: 'gate' }, { mode: 'alive' })
+            mock.timers.setTime(Date.now() + 60001) //只推進時刻, 不觸發計時器
+            let w = watchMs()
+            try {
+                page.gateLoad.resolve()
+                assert.strict.equal((await tr.wait('page-settled')).result, 'settled')
+            }
+            finally {
+                w.restore()
+            }
+            assert.strict.deepStrictEqual(w.ms, [1, 1])
+            assert.strict.equal((await pm).ok, true)
+        })
+
+        //spec: 同上, 請求結束時才過上限者, 只有其後之靜止窗為1毫秒
+        it('請求結束時已過上限: 靜止窗之計時器為1毫秒, 結果settled', async function() {
+            let { tr, pm, page } = await start({ load: 'gate' }, { mode: 'alive' })
+            let req = {}
+            page.emit('request', req)
+            let w = watchMs()
+            try {
+                page.gateLoad.resolve()
+                await flush()
+                mock.timers.setTime(Date.now() + 60001)
+                page.emit('requestfinished', req)
+                assert.strict.equal((await tr.wait('page-settled')).result, 'settled')
+            }
+            finally {
+                w.restore()
+            }
+            assert.strict.deepStrictEqual(w.ms, [60000, 1])
+            assert.strict.equal((await pm).ok, true)
+        })
+
+    })
+
+
     describe('與opt.timeout: 等待期間逾時即放棄, 不再往下操作頁面', function() {
 
         //spec: R17第3項: 訊息含卡住之步驟; R18: 新步驟名waitPageSettled
