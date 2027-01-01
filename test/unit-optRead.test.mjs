@@ -1,5 +1,6 @@
 import './tools/fetchBlock.mjs'
 import fs from 'fs'
+import vm from 'vm'
 import path from 'path'
 import assert from 'assert'
 import { mock } from 'node:test'
@@ -236,7 +237,7 @@ describe('unit-optRead', function() {
             ['execJsHead', 5, 'a string or an array (a lone element must be effective), using default []'],
             ['execJsPost', true, 'a string or an array (a lone element must be effective), using default []'],
             ['funGetUrl', 'x-fun', 'a function, using default null'],
-            ['funPageWait', 'x-fun', 'a function, using default null'],
+            ['funPageWait', 'x-fun', 'a function that is not a generator function, using default null'],
             ['rejectOnPageError', 'true', 'a boolean, using default false'],
             ['retry', 'x-retry', 'an integer from 1 to 4294967295, using default 3'],
             ['funRetry', 'x-fun', 'a function, using default null'],
@@ -306,12 +307,19 @@ describe('unit-optRead', function() {
 
         let waitArgs = () => env.launches[env.launches.length - 1].pages[0].waitArgs
 
-        //spec: 產生器函數呼叫後只回傳迭代器, 不能判定完成: 改用預設(不等待), debug為true時警告一次
+        //spec: 產生器函數呼叫後只回傳迭代器, 不能判定完成; 已撤銷之Proxy呼叫必拋錯: 皆改用預設(不等待), debug為true時警告一次
+        let mkRevoked = () => {
+            let { proxy, revoke } = Proxy.revocable(() => true, {})
+            revoke()
+            return proxy
+        }
         let gens = [
             ['function*', function* () {}],
             ['async function*', async function* () {}],
             ['方法形式', { * f() {} }.f],
             ['產生器函數之Proxy', new Proxy(function* () {}, {})],
+            ['他領域之產生器函數', vm.runInNewContext('(function* () {})')],
+            ['已撤銷之函數Proxy', mkRevoked()],
         ]
         for (let [name, f] of gens) {
             it(`${name}: 不於頁面內執行, 照常出圖; debug為true時警告一次`, async function() {
@@ -341,14 +349,6 @@ describe('unit-optRead', function() {
                 assert.strict.deepStrictEqual(warns, [])
             })
         }
-
-        //spec: 無法讀取原型者(已撤銷之Proxy)不屬產生器函數, 照舊為該步驟失敗, 不靜默略過等待
-        it('已撤銷之函數Proxy: 該步驟失敗, 不改為不等待', async function() {
-            let { proxy, revoke } = Proxy.revocable(() => true, {})
-            revoke()
-            let r = await draw(base({ funPageWait: proxy, funLog: () => {} }))
-            assert.strict.deepStrictEqual(r, { ok: false, e: 'funPageWait failed (TypeError) in fun(page)\n' })
-        })
 
     })
 

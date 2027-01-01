@@ -554,6 +554,26 @@ describe('unit-diagSteps', function() {
         assert.strict.equal(r.e.endsWith(' in funGetUrl(fpHtml)\n'), true, r.e)
     })
 
+    it('funGetUrl拋出不是Error之值 -> reject帶其內容(物件為JSON)而遮罩憑證, 沒有內容者為unknown error', async function() {
+        for (let [v, msg] of [
+            [{ reason: 'fgu-reason-2142', password: 'fgu-pw-2142' }, null],
+            ['fgu-text-2142', 'fgu-text-2142 in funGetUrl(fpHtml)\n'],
+            [null, 'unknown error in funGetUrl(fpHtml)\n'],
+            [undefined, 'unknown error in funGetUrl(fpHtml)\n'],
+        ]) {
+            let funGetUrl = () => {
+                throw v
+            }
+            let { r } = await run({ mode: 'single', funGetUrl })
+            if (msg !== null) {
+                assert.strict.equal(r.e, msg)
+                continue
+            }
+            assert.ok(r.e.includes('fgu-reason-2142') && r.e.endsWith(' in funGetUrl(fpHtml)\n'), r.e)
+            assert.strict.equal(r.e.includes('fgu-pw-2142'), false, r.e) //D3: 鍵名為憑證者遮罩
+        }
+    })
+
     it('rejectOnPageError之頁面錯誤 -> reject保留頁面錯誤訊息(R7)而遮罩網址帳密(D3)', async function() {
         env.cfg.nav = 'gate'
         let tr = makeTracer()

@@ -13,11 +13,11 @@
 - 測試:`test/unit-errors.test.mjs`、`test/unit-diagSteps.test.mjs`(寫到一半失敗、`EEXIST`、同時進行之兩次呼叫各用自己之暫存檔、`fdHtml` 與 `fdErr` 直接指向既有之檔案、寫檔之步驟自身拋錯、交給 `funGetUrl` 之檔案內容)。
 
 ### R6 錯誤:reject 一律為字串,保留原因,去除 ANSI(D-5)
-- 對外 reject 一律字串;非 Error 之拋出以 `String()` 轉;訊息去除 ANSI 色碼;寫錯誤檔失敗不得覆蓋原因;重試迴圈不得因 exec 例外而讀 undefined。
+- 對外 reject 一律字串。取字一律經 `errToMsg`:以 wsemi `getErrorMessage`(不給選項)取值——`Error` 與帶 `message` 之物件取其 `message`,訊息為空者取 `cause`,一般物件為 JSON;再以 Node `util` 之 `stripVTControlCharacters` 去除終端控制碼;兩步之後沒有內容者為 `unknown error`(2027-01-01 gt2142)。寫錯誤檔失敗不得覆蓋原因;重試迴圈不得因 exec 例外而讀 undefined。
 - 「保留原因」之例外(2026-12-12 h2p1079,dspec〈輸入參數之檢測機制〉V20、〈診斷輸出與遮罩〉D2/D3):`opt.executablePath` 無效之訊息不回顯輸入值(R22);`page.screenshot()` 失敗以固定訊息 reject,原錯誤只交 `opt.funLog`(R23)。2026-12-12 h2p1105(裁示 4a)起其餘步驟(`browser.newContext()`、`context.newPage()`、`page.setViewportSize()`、`page.goto()`/`page.setContent()`、`funPageWait`、`page.close()`、`release()`、寫 `funGetUrl` 之 html 暫存檔)同樣以固定訊息 reject(R23 規則 4);保留原訊息者只剩使用端之內容:`opt.funGetUrl` 拋出之錯誤與頁面錯誤(R7),皆遮罩憑證(D2、D3)。
-- 單一擁有者:`src/errToMsg.mjs`。
+- 單一擁有者:`src/errToMsg.mjs`;他處不自行取 `message` 或去控制碼。已知限制(來自 Node 之函數):`U+009B` 後接一般文字、`ESC 7` 後之首字會多去數個字元,未終止之 OSC 序列大量重複時耗時隨長度平方增加(Playwright 之呼叫紀錄只含色碼)。
 - 盤點:Grep `throw new Error|Promise\.reject\(` 於 `src/WHtml2png.mjs`,對外路徑皆經 `errToMsg`。
-- 測試:`test/unit-errors.test.mjs`。
+- 測試:`test/unit-errors.test.mjs`(`errToMsg` 4 案)、`test/unit-diagSteps.test.mjs`(`funGetUrl` 拋出不是 `Error` 之值)。
 
 ### R22 `opt.executablePath` 無效之訊息不回顯輸入值(2026-12-12 h2p1079)
 - 依據:dspec〈輸入參數之檢測機制〉V19(`invalid <名稱>: must be <描述>`)、V20(不回顯值)。

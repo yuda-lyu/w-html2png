@@ -10,6 +10,7 @@ import iseint from 'wsemi/src/iseint.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import isCallbackFun from 'wsemi/src/isCallbackFun.mjs'
 import ispm from 'wsemi/src/ispm.mjs'
 import genPm from 'wsemi/src/genPm.mjs'
 import pm2resolve from 'wsemi/src/pm2resolve.mjs'
@@ -135,18 +136,6 @@ let stepErr = (step, cause) => {
     let e = new Error(`${step} failed`)
     stepMap.set(e, { step, cause })
     return e
-}
-
-
-//protoGens, isGenFun, 是否為產生器函數(含非同步者): 呼叫後只回傳迭代器, 函數本體不執行, 不能作為頁面內之偵測函數; 以函數之原型判定, 無法讀取原型者(已撤銷之Proxy)視為不是
-let protoGens = [function* () {}, async function* () {}].map((f) => Object.getPrototypeOf(f))
-let isGenFun = (v) => {
-    try {
-        return isfun(v) && protoGens.includes(Object.getPrototypeOf(v))
-    }
-    catch (err) {
-        return false
-    }
 }
 
 
@@ -1123,13 +1112,9 @@ async function core(width, height, scale, html, rd, st, strategy) {
     let execJsHead = readJs('execJsHead')
     let execJsPost = readJs('execJsPost')
 
-    //funGetUrl, funPageWait
+    //funGetUrl, funPageWait, 產生器函數呼叫後只回傳迭代器而本體不執行, 不能作為頁面內之偵測函數(規則R18第4點)
     let funGetUrl = rd('funGetUrl', null, isfun, 'a function', 'null')
-    let funPageWait = rd('funPageWait', null, isfun, 'a function', 'null')
-    if (isGenFun(funPageWait)) {
-        rd.warn('funPageWait', 'a function that is not a generator function', 'null')
-        funPageWait = null
-    }
+    let funPageWait = rd('funPageWait', null, isCallbackFun, 'a function that is not a generator function', 'null')
 
     //rejectOnPageError, 頁面端未捕捉之例外(pageerror)是否視為失敗
     let rejectOnPageError = rd('rejectOnPageError', false, isbol, 'a boolean', 'false')

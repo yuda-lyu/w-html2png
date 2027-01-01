@@ -247,7 +247,13 @@ catch (err) {
 
 本版不保留舊版相容(程式碼品質優先,破壞性變更由下游連帶修正):
 
-晚於 1.0.139:
+晚於 1.0.140:
+
+- `opt.funGetUrl` 拋出之值不是 `Error` 或字串時,reject 之字串帶出較多內容:一般物件與陣列為其 JSON(憑證已遮罩),原為 `[object Object]` 或以逗號相接之文字;訊息為空而有 `cause` 之錯誤為 `cause` 之訊息,原為空白.拋出 `null`、`undefined`、`NaN`,或錯誤沒有任何訊息者為 `unknown error`,原為 `null`、`undefined`、`NaN` 或空白.`Error` 與字串之訊息不變.
+- reject 之字串去除全部終端控制碼(含清除列、移動游標、超連結);原只去除色碼.
+- `opt.funPageWait` 無效時之警告(`opt.debug` 為 `true`)一律為 `must be a function that is not a generator function`;`node:vm` 等他領域所建之產生器函數亦不使用.
+
+晚於 1.0.139,至 1.0.140:
 
 - `html` 不是非空字串時 reject `invalid html: must be a non-empty string`;原為 `html is not an effective string`.比對該字串者請改.
 - 離線而取不到套件自帶之 Chrome 時,reject 之字串為 `[E_OFFLINE_MISSING] chrome: missing from the cache and the mirror while offline; for offline preparation call ensureBins() and read err.missing[] (cachePath, mirrorPath) to get where to put it`;原為 `[E_OFFLINE_MISSING] offline: chrome is not in the cache or the mirror; …`.下載失敗者(`E_HTTP`、`E_NETWORK`、`E_TIMEOUT`、`E_HASH_MISMATCH` 等)之說明為一行,原因、建議與附註以空白相隔;原為多行.錯誤碼、文字與其他取得失敗之字串不變.

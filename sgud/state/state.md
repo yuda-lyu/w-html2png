@@ -2,8 +2,8 @@
 
 本檔記當前已開發功能之最新狀態(只記現況;過程見 `sgud/exp/experience.md`)。規則見 `sgud/rule/rulebook.md`。
 
-- 最近一次更新(hz2055,2026-12-31,晚於 1.0.139):關頁與逾時同時完成者不牽連同一瀏覽器之其他呼叫(R17 第 4 點);選項之存取器或 `browser-close-start` 之回呼內呼叫 `WHtml2png.close()` 者,該次即中止、底層只關閉一次(R12);頁面函式庫讀取失敗不快取,訊息經 `opt.funLog`;相對路徑於呼叫當時定案(R24);產生器函數不收為 `funPageWait`(R18 第 4 點)。行為變更見 `rulebook_known.md`。
-- 最近一次驗證(hz2055):全套 38 個測試檔 783 passing、0 failing;修前紅 26 案,22 處改回舊寫法 21 處轉紅、1 處等價;mutcheck 200 項(抽樣 200/201)殺 186,存活 13(補案轉被殺 8、等價 5)、逾時 1(重跑轉被殺);標準圖與出圖之程式未動;eslint 0。
+- 最近一次更新(gt2142,2027-01-01,晚於 1.0.140):reject 字串之取字改用 wsemi `getErrorMessage`,去控制碼改用 Node `util` 之 `stripVTControlCharacters`(R6);`opt.funPageWait` 以 wsemi `isCallbackFun` 檢測,自寫之 `isGenFun` 刪除(R18 第 4 點)。行為變更見 `rulebook_known.md`。
+- 最近一次驗證(gt2142):全套 38 個測試檔 788 passing、0 failing(wsemi 1.9.136);改動行之變異檢查 7 項全數轉紅;`Error` 與字串之訊息新舊對拍相同;標準圖與出圖之程式未動;eslint 0。
 - 歷輪紀錄:`sgud/state/state_rounds_2026.md`。
 
 ## 功能現況

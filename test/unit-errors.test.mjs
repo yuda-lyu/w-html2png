@@ -11,7 +11,7 @@ import { settledRun } from './tools/settledRun.mjs'
 import { installFake } from './tools/fakeChromium.mjs'
 
 
-//規則R6: reject一律字串且保留原因、去除ANSI、寫錯誤檔失敗不覆蓋原因; 規則R15: 給executablePath時不限平台
+//規則R6: reject一律字串且保留原因、去除終端控制碼、沒有內容者為固定詞彙、寫錯誤檔失敗不覆蓋原因; 規則R15: 給executablePath時不限平台
 let fdTest = path.resolve('./test/_tmp/errors')
 let fpChild = fileURLToPath(new URL('./tools/childDraw.mjs', import.meta.url))
 let fpFakePlatform = fileURLToPath(new URL('./tools/fakePlatform.mjs', import.meta.url))
@@ -37,17 +37,67 @@ describe('unit-errors', function() {
         }
     })
 
-    it('errToMsg: Error, string, null, object and ANSI codes', function() {
-        assert.strict.equal(errToMsg(new Error('e1')), 'e1')
-        assert.strict.equal(errToMsg('s1'), 's1')
-        assert.strict.equal(errToMsg(null), 'null')
-        assert.strict.equal(errToMsg({ message: 'm1' }), 'm1')
-        assert.strict.equal(errToMsg('a\u001b[2mb\u001b[22mc'), 'abc')
+    it('errToMsg: Error, string, number, symbol and object keep their content', function() {
         let e = new Error('x')
         e.message = 123
-        assert.strict.equal(errToMsg(e), '123')
-        assert.strict.equal(errToMsg({ message: null }), 'null')
-        assert.strict.equal(errToMsg(Symbol('s')), 'Symbol(s)')
+        for (let [v, msg] of [
+            [new Error('e1'), 'e1'],
+            [new Error('outer', { cause: new Error('inner') }), 'outer'],
+            ['s1', 's1'],
+            [' a\nb ', ' a\nb '],
+            [0, '0'],
+            [false, 'false'],
+            [Symbol('s'), 'Symbol(s)'],
+            [e, '123'],
+            [{ message: 'm1', code: 'E1' }, 'm1'],
+            [{ message: null }, 'null'],
+            [{ code: 'E1', detail: 'd1' }, '{"code":"E1","detail":"d1"}'],
+            [new Error('', { cause: new Error('inner') }), 'inner'],
+        ]) {
+            assert.strict.equal(errToMsg(v), msg)
+        }
+    })
+
+    it('errToMsg: values without content give a fixed text', function() {
+        for (let v of [undefined, null, NaN, '', new Error('')]) {
+            assert.strict.equal(errToMsg(v), 'unknown error')
+        }
+    })
+
+    it('errToMsg: terminal control sequences are removed, other text is kept', function() {
+        for (let [v, msg] of [
+            ['a\u001b[2mb\u001b[22mc', 'abc'],
+            [new Error('\u001b[31mred\u001b[39m text'), 'red text'],
+            ['\u001b[2K\u001b[1Gline', 'line'],
+            ['\u001b[?25lx', 'x'],
+            ['\u001b[38:5:1mx', 'x'],
+            ['\u001b]8;;http://x.example\u0007link\u001b]8;;\u0007', 'link'],
+            ['\u001b[31m\u001b[39m', 'unknown error'],
+            ['a[31mb [2K', 'a[31mb [2K'],
+        ]) {
+            assert.strict.equal(errToMsg(v), msg)
+        }
+    })
+
+    it('errToMsg: values that cannot be read give a string and do not throw', function() {
+        let pr = Proxy.revocable({}, {})
+        pr.revoke()
+        let getter = Object.defineProperty({}, 'message', {
+            enumerable: true,
+            get() {
+                throw new Error('getter')
+            },
+        })
+        let msgObj = {
+            toString() {
+                throw new Error('toString')
+            },
+        }
+        for (let v of [pr.proxy, getter, { message: msgObj }, Object.create(null)]) {
+            let r = errToMsg(v)
+            assert.strict.equal(typeof r, 'string')
+            assert.ok(r !== '')
+        }
     })
 
     it('Symbol in stylesHead: the whole key is ignored and the page is still drawn', async function() {
